@@ -125,6 +125,83 @@ pub fn unhide() {
 #[cfg(not(target_os = "macos"))]
 pub fn unhide() {}
 
+/// The pill's own `NSWindow`, if this window is one.
+#[cfg(target_os = "macos")]
+fn ns_window(window: &gpui::Window) -> Option<*mut objc2::runtime::AnyObject> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+    let view = appkit.ns_view.as_ptr() as *mut AnyObject;
+    let ns: *mut AnyObject = unsafe { msg_send![view, window] };
+    (!ns.is_null()).then_some(ns)
+}
+
+/// Whether the pointer is over the card, which sits bottom-centred in the
+/// window's fixed frame.
+///
+/// GPUI reports hover only while the window is key, and this pill is a
+/// non-activating panel that never becomes key: hover-in arrived and hover-out
+/// never did, so the pill stayed open after the pointer left. AppKit's mouse
+/// location and the window's frame are both screen points from the bottom left,
+/// so the check needs no coordinate conversion.
+#[cfg(target_os = "macos")]
+pub fn pointer_over_card(window: &gpui::Window, width: f32, height: f32) -> bool {
+    use objc2::msg_send;
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    let Some(ns_window) = ns_window(window) else {
+        return false;
+    };
+    unsafe {
+        let frame: CGRect = msg_send![ns_window, frame];
+        let cursor: CGPoint = msg_send![objc2::class!(NSEvent), mouseLocation];
+        let left = frame.origin.x + (frame.size.width - f64::from(width)) / 2.0;
+        let bottom = frame.origin.y;
+        cursor.x >= left
+            && cursor.x < left + f64::from(width)
+            && cursor.y >= bottom
+            && cursor.y < bottom + f64::from(height)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pointer_over_card(window: &gpui::Window, width: f32, height: f32) -> bool {
+    use gpui::px;
+
+    let position = window.mouse_position();
+    position.x >= px(0.)
+        && position.y >= px(0.)
+        && position.x < px(width)
+        && position.y < px(height)
+}
+
+/// Let clicks outside the card reach the app behind the pill.
+///
+/// The window keeps a frame larger than the card so no native edge moves on
+/// hover, but that transparent margin still belongs to the window: a click
+/// aimed at an input field beside the pill landed on the pill instead. A window
+/// that ignores mouse events passes clicks straight through, so the margin is
+/// switched off whenever the pointer is not over the card.
+#[cfg(target_os = "macos")]
+pub fn set_click_through(window: &gpui::Window, through: bool) {
+    use objc2::msg_send;
+
+    let Some(ns_window) = ns_window(window) else {
+        return;
+    };
+    unsafe {
+        let _: () = msg_send![ns_window, setIgnoresMouseEvents: through];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_click_through(_window: &gpui::Window, _through: bool) {}
+
 /// Bring the app forward. An accessory app's new window is created and drawn
 /// but cannot become key until the app is active — it looks painted and then
 /// ignores every click, which reads as a hung window.
