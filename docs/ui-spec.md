@@ -106,6 +106,15 @@ transcript — try again" rather than recording forever.
 
 ## 5. Settings window
 
+The window is a non-activating panel (`WindowKind::PopUp`). While the agent is
+not the frontmost app — an unbundled `cargo run` can never be — a `Normal`
+window is created and painted but never becomes key, so it ignores every click
+and reads as hung. A panel takes clicks without activation.
+
+Hover is measured on the card, not on the native window: the frame is 300 × 64
+and the card far smaller, so window-level hover stayed true across the
+transparent margin and the pill never closed. Leaving the card closes it.
+
 Two tabs.
 
 - **General** — the shortcut chord and whether the OS registered it, what ✓/✕
