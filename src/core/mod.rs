@@ -97,6 +97,13 @@ pub enum ShellEvent {
     ShowSettings,
     ShowHistory,
     ClearHistory,
+    /// The menu-bar item was clicked: open the popover menu under it. The
+    /// anchor is the status item's screen rect, which the click event carries —
+    /// `TrayIcon::rect()` reports a zero-height frame, so it cannot be used.
+    ShowMenu {
+        x: i32,
+        y: i32,
+    },
     Quit,
 }
 
