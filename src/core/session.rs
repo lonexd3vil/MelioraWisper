@@ -73,8 +73,20 @@ impl ExtensionSession {
     }
 
     async fn once(&self) -> Result<(), BridgeError> {
-        let info = find_discovery(&self.data_root)?;
-        let health = health_blocking(&info)?;
+        // The whole prelude is blocking: `find_discovery` probes `/v1/health`
+        // and each `reqwest::blocking` client owns a runtime of its own.
+        // Dropping one on a Tokio worker panics the task ("Cannot drop a
+        // runtime in a context where blocking is not allowed") and kills the
+        // session for the rest of the run, so it all runs on the blocking
+        // pool while the supervisor merely awaits.
+        let root = self.data_root.clone();
+        let (info, health) = tokio::task::spawn_blocking(move || {
+            let info = find_discovery(&root)?;
+            let health = health_blocking(&info)?;
+            Ok::<_, BridgeError>((info, health))
+        })
+        .await
+        .map_err(|_| BridgeError::NotRunning("Meliora Desktop is not answering yet.".into()))??;
         if !health.ok {
             return Err(BridgeError::Malformed(
                 "Meliora Desktop's answer could not be read. Restart Meliora Desktop, then try again."
@@ -172,11 +184,6 @@ impl ExtensionSession {
                 (self.sink)(UiEvent::Levels(LevelFrame {
                     rms: payload.get("rms").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     bands,
-                    phase: payload
-                        .get("phase")
-                        .and_then(Value::as_str)
-                        .unwrap_or("listen")
-                        .to_string(),
                     is_speaking: payload
                         .get("isSpeaking")
                         .and_then(Value::as_bool)
@@ -200,14 +207,6 @@ impl ExtensionSession {
                 (self.sink)(UiEvent::Dictation(crate::core::DictationEvent::Polishing {
                     raw: text,
                 }));
-            }
-            "assistantPhase" => {
-                let phase = payload
-                    .get("phase")
-                    .and_then(Value::as_str)
-                    .unwrap_or("listen")
-                    .to_string();
-                (self.sink)(UiEvent::Phase(phase));
             }
             _ => {}
         }
