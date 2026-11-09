@@ -6,6 +6,7 @@
 //! handles stay in `src/ui` and `src/host.rs`.
 
 pub mod bridge;
+pub mod clipboard;
 pub mod dictation;
 pub mod dictionary;
 pub mod history;
@@ -16,7 +17,9 @@ pub mod session;
 pub mod snippets;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use tokio::runtime::{Builder, Runtime};
 
 /// One event from the core to the view. The view never calls the desktop.
 #[derive(Debug, Clone)]
@@ -66,6 +69,11 @@ pub enum DictationEvent {
     Pasted {
         text: String,
     },
+    /// A clipboard-history row copied again from the History panel.
+    /// Copy-only: the panel holds the focus, so no keystroke is sent.
+    Copied {
+        text: String,
+    },
     Cancelled,
     Failed {
         message: String,
@@ -84,6 +92,19 @@ pub enum ShellEvent {
 }
 
 pub type EventSink = Arc<dyn Fn(UiEvent) + Send + Sync + 'static>;
+
+/// GPUI owns the main thread and its own executor; the voice socket gets a
+/// dedicated worker pool so a slow desktop handshake can never stall a frame.
+pub fn runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("wisper tokio runtime")
+    })
+}
 
 /// Platform application-support root for the desktop's discovery file.
 pub fn data_root() -> PathBuf {
