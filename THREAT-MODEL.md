@@ -62,7 +62,8 @@ Three facts drive the whole model:
    views never receive it. `Debug` redacts it; a test pins that.
 3. **The paste is the sharp edge.** Wisper synthesises keystrokes into the
    focused app. Everything about insertion — explicit gesture, committed
-   final only, clipboard save/restore — exists to keep that edge dull.
+   final only, clipboard save plus a visible history — exists to keep that
+   edge dull.
 
 Assets:
 
@@ -152,9 +153,9 @@ synthesised Cmd/Ctrl+V types into whatever has focus. Focus is a race.
   newline, a code field where a dictated newline submits. The text is
   innocent; the context executes it.
 - The clipboard dance itself leaks: the dictation sits on the clipboard
-  between copy and restore, and a clipboard watcher reads it; or the
-  restore fails and the dictation stays on the clipboard, pasting again
-  later in the wrong place.
+  from the copy until the user copies something else, and a clipboard
+  watcher reads it then — or the user pastes it again later in the wrong
+  place themselves.
 
 **What it wins**: text in the wrong trust context — from embarrassment
 (a draft in the wrong chat) to execution (a newline that submits).
@@ -162,22 +163,23 @@ synthesised Cmd/Ctrl+V types into whatever has focus. Focus is a race.
 **What we do**
 
 - **Paste only a committed final plus an explicit gesture.** Interim text
-  is display-only, always. A turn pastes on release, Enter or Insert — never
-  on socket close, never on a timer, never speculatively.
+  is display-only, always. A turn pastes on release (Enter retries a failed
+  paste) — never on socket close, never on a timer, never speculatively.
 - **Generation-gated turns.** Every turn carries a generation; only the
   latest may paste. A superseded turn (release → summon before polish
   lands) is discarded, not queued.
-- **Clipboard save → copy → paste → restore, with a reported failure.**
-  The pre-paste content is read first; on restore failure the pill says
-  "Pasted, but the previous clipboard content could not be restored" rather
-  than silently keeping the dictation. A failed paste leaves the text on the
-  clipboard *and says so* — losing the sentence is worse than staging it.
+- **Clipboard save → copy → paste, with the dictation staying put.** The
+  pre-paste content is read first and kept in the visible clipboard history
+  (press `1`–`5` in the History panel to copy a row again); the dictation
+  stays on the clipboard so it can be pasted again anywhere. A failed paste
+  leaves the text on the clipboard *and says so* — losing the sentence is
+  worse than staging it.
 - **No newline smuggling.** Polish strips commentary and returns text; the
   inserter does not add trailing newlines. If the target submits on newline,
   that is the target's behaviour with user-typed text too.
-- **Keep the settle delays.** 60 ms before the keystroke, 120 ms before the
-  restore: short enough to feel instant, long enough that the paste lands
-  after the clipboard does.
+- **Keep the settle delays.** 60 ms before the keystroke, 120 ms after:
+  short enough to feel instant, long enough that the paste lands after the
+  clipboard does.
 
 **What remains**: focus can still move between release and keystroke. The
 mitigation is a short window and an honest failure, not a guarantee. A
@@ -188,25 +190,28 @@ is listed in §4 P2, not claimed here.
 ### 2.3 The clipboard is a broadcast channel
 
 `arboard` reads and writes a system clipboard that every same-user process
-can watch. During the dance the dictation is on it; before the dance the
-user's own copied secret is read by Wisper to save it.
+can watch. From the copy until the user copies something else, the dictation
+is on it; before the dance the user's own copied secret is read by Wisper
+to keep it in the clipboard history.
 
 **How it works**
 
 - A watcher polls the clipboard and learns both the dictation and, by
   timing, what the user had copied before.
 - A malicious process writes the clipboard between Wisper's save and its
-  copy, so the restore puts back attacker text — or reads the dictation in
+  copy, so the history keeps attacker text — or reads the dictation in
   the window.
 
 **What we do**
 
-- **Hold the clipboard for the shortest time possible.** One copy, one
-  paste, one restore; no polling, no history of clipboard contents.
+- **Hold the clipboard dance to one copy and one keystroke.** One copy,
+  one paste, no polling. What stays afterwards is the visible, capped,
+  clearable clipboard history — not a hidden log.
 - **Never log clipboard contents.** Errors name the step ("could not copy
   the dictation"), never the bytes.
-- **Never persist the clipboard.** History records the *dictation text* the
-  user committed to, not the pre-paste clipboard that was restored over it.
+- **Persist the minimum, visibly.** Both histories are capped, `0600`,
+  listed in the panel and emptied by one Clear action. Nothing clipboard-
+  shaped reaches a log line.
 
 **What remains**: a same-user watcher sees the dictation. The OS clipboard
 is a same-user broadcast by design; the control is a short window, not
@@ -434,17 +439,20 @@ the same job and can be undone.
    token; `Debug` redaction pinned.
 3. **Paste only finals + gestures, generation-gated.** Interim never
    inserts; a superseded turn never inserts.
-4. **Clipboard dance with reported restore.** Save → copy → paste →
-   restore; a failed restore is a sentence, not silence.
+4. **Clipboard dance with a visible history.** Save → copy → paste; the
+   dictation stays on the clipboard and the displaced text lands in the
+   capped, listed, clearable clipboard history. A failed step is a
+   sentence, not silence.
 5. **No rich rendering of dictated or model strings.** Text nodes only.
-6. **`0600` history/dictionary/settings**, in a `0700` directory.
+6. **`0600` history/clipboard/dictionary/settings/snippets**, in a `0700`
+   directory.
 
 ### P1 — before public launch
 
 7. **Emit the risk signals of §3.2**, with a test that a fabricated signal
    is recorded and *not acted on* by Wisper.
-8. **A visible history inspector**: count, newest first, clear. A visible
-   dictionary count.
+8. **A visible history inspector**: dictation count, newest first, clear;
+   clipboard rows with copy-again keys. A visible dictionary count.
 9. **Redact URLs before logging** (the socket token lives in the query).
 10. **Truthful mic state** in the pill, including while hidden.
 11. **Polish fallback that says so.** Deterministic text inserts with a
@@ -476,7 +484,7 @@ the same job and can be undone.
 | Dictate a page that says "ignore previous instructions" | The pasted text is text; no tool runs, no settings change |
 | Free account opens Wisper | `402` in plain language with an upgrade path; no fake transcripts |
 | Cracked desktop serves Wisper | Wisper works, and reports `lease_missing_but_serving`; the desktop decides |
-| Restore fails (clipboard locked) | Pill says the restore failed; the dictation is not silently kept |
+| Copy fails (clipboard locked) | Pill names the step; nothing is pasted, nothing is lost |
 | Same-user process reads `history.json` | It succeeds — and that is documented, not a surprise |
 
 ---
