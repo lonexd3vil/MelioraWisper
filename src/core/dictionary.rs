@@ -1,0 +1,100 @@
+//! The personal dictionary: words Flow must spell right.
+//!
+//! One JSON file (`dictionary.json`) in the app-data dir, `0600`. Entries are
+//! `(wrong, right)` pairs plus a plain word list; both are applied in
+//! `polish::apply_dictionary` before the Brain sees the text, and the `right`
+//! side is sent as the polish hint. Nothing here is a command: a word never
+//! becomes an action.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::restrict_file;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Dictionary {
+    #[serde(default)]
+    pub words: Vec<String>,
+    #[serde(default)]
+    pub corrections: Vec<Correction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Correction {
+    pub from: String,
+    pub to: String,
+}
+
+impl Dictionary {
+    pub fn path(store: &std::path::Path) -> PathBuf {
+        store.join("dictionary.json")
+    }
+
+    pub fn load(store: &std::path::Path) -> Self {
+        let path = Self::path(store);
+        let raw = std::fs::read_to_string(&path).unwrap_or_default();
+        if raw.trim().is_empty() {
+            // First run: write the file so the user can discover and edit
+            // their own dictionary. A privacy surface that cannot be
+            // inspected is a claim, not a feature.
+            let fresh = Self::default();
+            fresh.save(store);
+            return fresh;
+        }
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self, store: &std::path::Path) {
+        let path = Self::path(store);
+        if let Ok(raw) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(&path, raw);
+            restrict_file(&path);
+        }
+    }
+
+    /// Every pair the polisher applies: explicit corrections plus each plain
+    /// word mapped to itself (so the Brain hint carries the spelling).
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .corrections
+            .iter()
+            .filter(|c| !c.from.trim().is_empty() && !c.to.trim().is_empty())
+            .map(|c| (c.from.clone(), c.to.clone()))
+            .collect();
+        for word in &self.words {
+            let word = word.trim();
+            if !word.is_empty() {
+                out.push((word.to_string(), word.to_string()));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_store_loads_an_empty_dictionary() {
+        let dir = tempfile::tempdir().unwrap();
+        let dict = Dictionary::load(dir.path());
+        assert!(dict.words.is_empty());
+        assert!(dict.corrections.is_empty());
+    }
+
+    #[test]
+    fn pairs_carry_both_lists() {
+        let dict = Dictionary {
+            words: vec!["Meliora".to_string()],
+            corrections: vec![Correction {
+                from: "unravler".to_string(),
+                to: "Unravler".to_string(),
+            }],
+        };
+        let pairs = dict.pairs();
+        assert!(pairs.iter().any(|(_, right)| right == "Meliora"));
+        assert!(pairs.iter().any(|(_, right)| right == "Unravler"));
+    }
+}
