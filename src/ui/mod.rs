@@ -43,12 +43,32 @@ use crate::ui::menu::TrayMenu;
 use crate::ui::settings::{SettingsApp, Tab};
 
 /// At rest: a notch. Hover: the options. Live: waveform plus ✓ and ✕.
-pub const REST: (f32, f32) = (112., 28.);
-pub const HOVER: (f32, f32) = (248., 36.);
-pub const LIVE: (f32, f32) = (288., 52.);
+pub const REST: (f32, f32) = (84., 26.);
+pub const HOVER: (f32, f32) = (100., 32.);
+pub const LIVE: (f32, f32) = (168., 38.);
 /// A notice gets three lines: the desktop's refusal sentences are long, and a
 /// notch that truncates them mid-word is not an honest status.
-pub const NOTICE: (f32, f32) = (288., 60.);
+pub const NOTICE: (f32, f32) = (232., 52.);
+
+/// How long a shape change takes. Short enough to feel like a response, long
+/// enough to read as one movement rather than a jump.
+const SHAPE_TWEEN: Duration = Duration::from_millis(200);
+
+/// A shape change in flight: both the card's size and how far the options are
+/// out, so one tween keeps them from drifting apart.
+#[derive(Clone, Copy)]
+struct Tween {
+    started: Instant,
+    from: (f32, f32),
+    to: (f32, f32),
+    from_expand: f32,
+    to_expand: f32,
+}
+
+/// Fast at the start, settling at the end: the pill opens as if it noticed.
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
 
 /// The frame the window is opened at: the widest card plus a margin. The card
 /// shrinks inside it, bottom-centred, so no native edge moves on hover. The
@@ -147,6 +167,12 @@ pub struct WisperApp {
     hovering: bool,
     watching: bool,
     click_through: bool,
+    /// The card's size right now: tweened between shapes, never snapped.
+    card: (f32, f32),
+    /// 0 at rest, 1 with the options out. The icons unfurl with it.
+    expand: f32,
+    tween: Option<Tween>,
+
     hover_icon: Option<Feature>,
     notice: Option<Notice>,
     settings: Option<AnyWindowHandle>,
@@ -186,6 +212,9 @@ impl WisperApp {
             hovering: false,
             watching: false,
             click_through: false,
+            card: REST,
+            expand: 0.,
+            tween: None,
             hover_icon: None,
             notice: None,
             settings: None,
@@ -202,6 +231,44 @@ impl WisperApp {
             self.hover_icon = None;
         }
         cx.notify();
+    }
+
+    /// Moves the card toward a shape, one eased step per frame.
+    ///
+    /// A new target replaces the tween from wherever the card is at that
+    /// moment, so a hover that ends mid-open closes from the middle instead of
+    /// snapping back to a stale size first.
+    fn advance(&mut self, target: (f32, f32), to_expand: f32, window: &mut Window) {
+        if self.tween.map(|tween| (tween.to, tween.to_expand)) != Some((target, to_expand)) {
+            if self.card != target || self.expand != to_expand {
+                self.tween = Some(Tween {
+                    started: Instant::now(),
+                    from: self.card,
+                    to: target,
+                    from_expand: self.expand,
+                    to_expand,
+                });
+            } else {
+                self.tween = None;
+            }
+        }
+        let Some(tween) = self.tween else {
+            return;
+        };
+        let elapsed = tween.started.elapsed().as_secs_f32() / SHAPE_TWEEN.as_secs_f32();
+        let eased = ease_out(elapsed.clamp(0., 1.));
+        self.card = (
+            tween.from.0 + (tween.to.0 - tween.from.0) * eased,
+            tween.from.1 + (tween.to.1 - tween.from.1) * eased,
+        );
+        self.expand = tween.from_expand + (tween.to_expand - tween.from_expand) * eased;
+        if elapsed >= 1. {
+            self.card = tween.to;
+            self.expand = tween.to_expand;
+            self.tween = None;
+        } else {
+            window.request_animation_frame();
+        }
     }
 
     fn card_size(&self) -> (f32, f32) {
@@ -609,51 +676,31 @@ impl WisperApp {
 
     // ---------- drawing ----------------------------------------------------
 
-    fn rest_card(&self) -> AnyElement {
+    /// The closed pill and its open state, drawn by the same row: at rest only
+    /// the mic is out, and the options grow sideways out of it. Because the row
+    /// stays centred, the mic does not move while they unfurl.
+    fn hover_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let expand = self.expand.clamp(0., 1.);
         div()
             .w_full()
             .h_full()
+            .px(px(6. * expand))
             .flex()
             .items_center()
             .justify_center()
-            .child(self.glyphs.img(
-                "mic",
+            .gap(px(2. * expand))
+            .child(self.feature_button(
+                Feature::Dictate,
+                1.,
                 if self.session_ready {
                     Tint::Ink2
                 } else {
                     Tint::Ink3
                 },
-                13.,
+                cx,
             ))
-            .into_any_element()
-    }
-
-    fn hover_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let label = match self.hover_icon {
-            Some(Feature::Dictate) => format!("Dictate · {}", self.hotkey_label),
-            Some(Feature::History) => "History".to_string(),
-            Some(Feature::Settings) => "Settings".to_string(),
-            None => self.hotkey_label.clone(),
-        };
-        div()
-            .w_full()
-            .h_full()
-            .px(px(6.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(self.feature_button(Feature::Dictate, cx))
-            .child(self.feature_button(Feature::History, cx))
-            .child(self.feature_button(Feature::Settings, cx))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .pr(px(8.))
-                    .text_size(px(10.5))
-                    .text_color(gpui::rgb(if self.status_bad { RED } else { INK_3 }))
-                    .truncate()
-                    .child(SharedString::from(label)),
-            )
+            .child(self.feature_button(Feature::History, expand, Tint::Ink2, cx))
+            .child(self.feature_button(Feature::Settings, expand, Tint::Ink2, cx))
             .into_any_element()
     }
 
@@ -776,21 +823,29 @@ impl WisperApp {
             .into_any_element()
     }
 
-    fn feature_button(&self, feature: Feature, cx: &mut Context<Self>) -> AnyElement {
+    fn feature_button(
+        &self,
+        feature: Feature,
+        reveal: f32,
+        idle_tint: Tint,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = self.hover_icon == Some(feature);
+        let reveal = reveal.clamp(0., 1.);
         div()
             .id(feature.id())
-            .w(px(28.))
-            .h(px(28.))
+            .w(px(26. * reveal))
+            .h_full()
             .rounded_full()
             .flex()
             .items_center()
             .justify_center()
+            .overflow_hidden()
             .cursor_pointer()
             .when(active, |el| el.bg(rgba(0xffffff1c)))
             .child(self.glyphs.img(
                 feature.glyph(),
-                if active { Tint::Ink } else { Tint::Ink2 },
+                if active { Tint::Ink } else { idle_tint },
                 15.,
             ))
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
@@ -819,7 +874,14 @@ fn short(text: &str) -> String {
 
 impl Render for WisperApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (width, height) = self.card_size();
+        let shape = self.shape();
+        // A shape change is one movement: the card's size and how far the
+        // options are out ease together, so opening and closing never snap.
+        let to_expand = match shape {
+            Shape::Rest => 0.,
+            _ => 1.,
+        };
+        self.advance(self.card_size(), to_expand, window);
         // GPUI reports hover only while the window is key, and a non-activating
         // panel never is: hover-in arrived, hover-out never did, and the pill
         // stayed open after the pointer left. The pointer's own position is the
@@ -846,9 +908,10 @@ impl Render for WisperApp {
             })
             .detach();
         }
-        let content: AnyElement = match self.shape() {
-            Shape::Rest => self.rest_card(),
-            Shape::Hover => self.hover_card(cx),
+        let content: AnyElement = match shape {
+            // Rest and hover are the same row at two ends of one reveal: at
+            // rest only the mic is out.
+            Shape::Rest | Shape::Hover => self.hover_card(cx),
             Shape::Live => self.live_card(cx),
             Shape::Notice => self.notice_card(),
         };
@@ -867,8 +930,8 @@ impl Render for WisperApp {
             .child(
                 div()
                     .id("wisper-card")
-                    .w(px(width))
-                    .h(px(height))
+                    .w(px(self.card.0))
+                    .h(px(self.card.1))
                     .flex()
                     .items_center()
                     .justify_center()
