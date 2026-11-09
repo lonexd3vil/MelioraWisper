@@ -12,8 +12,7 @@ use std::time::Duration;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 use crate::core::{EventSink, ShellEvent, UiEvent};
 
@@ -66,24 +65,12 @@ pub fn install_hotkey(hotkey: HotKey, events: EventSink) -> bool {
     true
 }
 
-/// Build the menu-bar item: Dictate, History, Settings, Clear History, Quit.
+/// Build the menu-bar item. A left click opens the popover menu the view
+/// draws; no native `NSMenu` is attached, because AppKit places that menu from
+/// the status item's frame and this one reports zero height.
 pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
-    let dictate = MenuItem::new("Dictate", true, None);
-    let history = MenuItem::new("History", true, None);
-    let settings = MenuItem::new("Settings…", true, None);
-    let clear = MenuItem::new("Clear History", true, None);
-    let quit = MenuItem::new("Quit MelioraWisper", true, None);
-    let menu = Menu::new();
-    if menu
-        .append_items(&[&dictate, &history, &settings, &clear, &quit])
-        .is_err()
-    {
-        return false;
-    }
-
-    let mut builder = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip(format!("MelioraWisper — {hotkey_label}"));
+    let mut builder =
+        TrayIconBuilder::new().with_tooltip(format!("MelioraWisper — {hotkey_label}"));
     if let Some(icon) = tray_icon() {
         builder = builder.with_icon_templated(icon);
     }
@@ -95,31 +82,21 @@ pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
         }
     };
 
-    let dictate_id = dictate.id().clone();
-    let history_id = history.id().clone();
-    let settings_id = settings.id().clone();
-    let clear_id = clear.id().clone();
-    let quit_id = quit.id().clone();
     std::thread::Builder::new()
         .name("wisper-tray".into())
         .spawn(move || {
-            let receiver = MenuEvent::receiver();
+            let receiver = TrayIconEvent::receiver();
             while let Ok(event) = receiver.recv() {
-                let command = if event.id == dictate_id {
-                    Some(ShellEvent::Toggle)
-                } else if event.id == history_id {
-                    Some(ShellEvent::ShowHistory)
-                } else if event.id == settings_id {
-                    Some(ShellEvent::ShowSettings)
-                } else if event.id == clear_id {
-                    Some(ShellEvent::ClearHistory)
-                } else if event.id == quit_id {
-                    Some(ShellEvent::Quit)
-                } else {
-                    None
-                };
-                if let Some(command) = command {
-                    events(UiEvent::Shell(command));
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } = event
+                {
+                    let x = rect.position.x as i32 + rect.size.width as i32;
+                    let y = rect.position.y as i32 + rect.size.height as i32;
+                    events(UiEvent::Shell(ShellEvent::ShowMenu { x, y }));
                 }
             }
         })
