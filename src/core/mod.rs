@@ -13,6 +13,7 @@ pub mod hotkey;
 pub mod inserter;
 pub mod polish;
 pub mod session;
+pub mod snippets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -71,8 +72,8 @@ pub enum DictationEvent {
 /// Verbs from the menu bar / tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellEvent {
-    Toggle,
     Summon,
+    Release,
     ShowSettings,
     ShowHistory,
     ClearHistory,
