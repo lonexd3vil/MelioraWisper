@@ -1,9 +1,8 @@
 # MelioraWisper — UI spec (GPUI)
 
 The surface as built. The numbers are load-bearing: the native window and the
-painted card have to agree. They live in `src/ui/mod.rs` (`WINDOW_W`,
-`WINDOW_H`, `REST`, `HOVER`, `LIVE`) and `src/ui/settings.rs` (`WIDTH`,
-`HEIGHT`).
+painted card have to agree. They live in `src/ui/mod.rs` (`REST`, `HOVER`,
+`LIVE`, `NOTICE`) and `src/ui/settings.rs` (`WIDTH`, `HEIGHT`).
 
 ## 1. Two windows, never one
 
@@ -22,15 +21,20 @@ The 128pt clearance is not decoration. A card sitting on the display's bottom
 edge is drawn **behind the Dock**: the Dock's window owns a higher level, so
 the first build that placed the pill at the very bottom was invisible in a
 screenshot while its window reported `alpha = 1`. The pill is a `PopUp`
-window (floating level) so it also stays above the focused app's window. The pill's window never resizes: the card grows and shrinks inside a
-fixed transparent frame, bottom-centred, so no native edge moves on hover and
-the notch cannot drift or jitter.
+window (floating level) so it also stays above the focused app's window.
 
-The transparent frame means the card draws its own capsule (`rounded_full`)
+The card grows and shrinks inside that fixed frame, bottom-centred, so no native
+edge moves on hover and the notch cannot drift or jitter. Nothing resizes the
+window at runtime: resizing this window made the hover card draw at double
+scale, with its label clipped at the frame's edge.
+
+The transparent window means the card draws its own capsule (`rounded_full`)
 and rim; there is no window blur to clip, so no native corner masking is
-needed. Because the frame is larger than the rest card, a 300 × 64 region at
-the bottom centre of the screen is click-opaque even where it is empty — the
-cost of never moving a native edge, and the reason the frame is kept small.
+needed. The frame is larger than the rest card, and its margin still belongs to
+the window, so the margin is made click-through: `host::set_click_through` sets
+AppKit's `ignoresMouseEvents` whenever the pointer is off the card, and a window
+that ignores mouse events passes clicks straight through. A click on an input
+field beside the pill lands in that field instead of on the pill.
 
 ## 2. Material and ink
 
@@ -55,9 +59,11 @@ cost of never moving a native edge, and the reason the frame is kept small.
 | Recording | 288 × 52 | state dot, nine mint level bars, spacer, ✓ and ✕ |
 | Notice | 288 × 60 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
-Hover is tracked on the whole 300 × 64 frame, not on the card, so growing the
-card under the cursor cannot make it flicker. Hovering an option tints it and
-names it; clicking it does the thing:
+Hover is the pointer's own position over the card, read every 50ms. GPUI reports hover only while the window is key, and this non-activating
+panel never is: hover-in arrived, hover-out never did, and the pill stayed open
+after the pointer left. Polling the pointer is the only source that keeps
+working here. Hovering an option tints it and names it; clicking it does the
+thing:
 
 - **mic** — start hands-free recording (or finish a live turn).
 - **clock** — open Settings on the History tab.
@@ -111,9 +117,9 @@ not the frontmost app — an unbundled `cargo run` can never be — a `Normal`
 window is created and painted but never becomes key, so it ignores every click
 and reads as hung. A panel takes clicks without activation.
 
-Hover is measured on the card, not on the native window: the frame is 300 × 64
-and the card far smaller, so window-level hover stayed true across the
-transparent margin and the pill never closed. Leaving the card closes it.
+Hover is the pointer's position over the pill's frame, polled every 50ms, for
+the reason above: GPUI's hover events do not end on a window that is never key.
+Leaving the pill closes it.
 
 Two tabs.
 
