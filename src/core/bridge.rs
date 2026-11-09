@@ -520,6 +520,17 @@ impl Bridge {
         )
     }
 
+    /// `GET /v1/voice/status`: the desktop's own session, including the OS's
+    /// answer about its microphone (`status.micPermission`).
+    pub fn voice_status(&self) -> Result<Value, BridgeError> {
+        self.request(
+            reqwest::Method::GET,
+            "/v1/voice/status",
+            None,
+            STATUS_TIMEOUT,
+        )
+    }
+
     /// One non-streaming polish call: `target: brain`, no streaming, one id.
     /// The caller builds the system prompt in `core::polish`; this only sends it.
     pub fn polish(&self, system: &str, text: &str, id: &str) -> Result<String, BridgeError> {
