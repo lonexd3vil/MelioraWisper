@@ -18,6 +18,7 @@
 
 pub mod glyph;
 pub mod icons;
+pub mod menu;
 pub mod settings;
 
 use std::sync::Arc;
@@ -36,6 +37,7 @@ use crate::core::history::History;
 use crate::core::{DictationEvent, EventSink, LevelFrame, SessionState, UiEvent};
 use crate::ui::glyph::Glyphs;
 use crate::ui::icons::Tint;
+use crate::ui::menu::TrayMenu;
 use crate::ui::settings::{SettingsApp, Tab};
 
 /// The native window: the widest pill plus a hair of margin. The card shrinks
@@ -141,6 +143,7 @@ pub struct WisperApp {
     hover_icon: Option<Feature>,
     notice: Option<Notice>,
     settings: Option<AnyWindowHandle>,
+    menu: Option<AnyWindowHandle>,
 }
 
 impl WisperApp {
@@ -176,6 +179,7 @@ impl WisperApp {
             hover_icon: None,
             notice: None,
             settings: None,
+            menu: None,
         }
     }
 
@@ -300,6 +304,62 @@ impl WisperApp {
         if let Ok(handle) = opened {
             self.settings = Some(handle.into());
             crate::host::remove_window_shadow();
+        }
+    }
+
+    /// The menu-bar item's menu, as a popover we place ourselves. AppKit puts
+    /// an `NSMenu` attached to a status item where that item's frame says, and
+    /// here the frame reports zero height: the menu opened off the top of the
+    /// screen, invisible, so a click on the icon seemed to do nothing.
+    pub fn open_menu(&mut self, anchor_x: i32, anchor_y: i32, cx: &mut Context<Self>) {
+        if let Some(handle) = self.menu {
+            if handle
+                .update(cx, |_, window, _| window.remove_window())
+                .is_ok()
+            {
+                self.menu = None;
+                return;
+            }
+        }
+        let bounds = {
+            let display = cx.primary_display();
+            let (x, y) = display
+                .map(|display| {
+                    let bounds = display.bounds();
+                    let right = bounds.origin.x + bounds.size.width - px(8.);
+                    let left = (px(anchor_x as f32) + px(8.) - px(menu::WIDTH)).min(right);
+                    (
+                        left.max(bounds.origin.x + px(8.)),
+                        bounds.origin.y + px(anchor_y as f32) + px(6.),
+                    )
+                })
+                .unwrap_or((px(1200.), px(38.)));
+            Bounds::new(point(x, y), size(px(menu::WIDTH), px(menu::HEIGHT)))
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_resizable: false,
+            is_minimizable: false,
+            is_movable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let hotkey = self.hotkey_label.clone();
+        let sink = self.sink.clone();
+        let opened = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| TrayMenu::new(hotkey, sink, cx));
+            window.focus(&view.read(cx).focus);
+            view
+        });
+        match opened {
+            Ok(handle) => self.menu = Some(handle.into()),
+            Err(error) => {
+                eprintln!("meliora-wisper: the menu window could not open: {error}");
+            }
         }
     }
 
