@@ -64,9 +64,11 @@ never becomes a panel.
 ./build.sh --dry-run      # print every step
 ```
 
-The macOS bundle declares `LSUIElement`, so the app lives in the menu bar,
-not the Dock. Running the raw `cargo run` binary during development shows a
-Dock tile; that is the bundle/desktop difference, not a setting in the code.
+The app is a menu-bar agent: no Dock tile, no `⌘Tab` entry. The macOS bundle
+declares `LSUIElement` **and** the process sets the accessory activation
+policy at startup, so the raw `cargo run` binary behaves exactly like the
+shipped bundle — background only, with the tray icon and the pill as its only
+surfaces.
 
 ## How dictation flows
 
