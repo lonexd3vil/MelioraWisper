@@ -73,8 +73,10 @@ Dock tile; that is the bundle/desktop difference, not a setting in the code.
 5. **Insert** — on a worker thread, so the GPU frame never hitches:
    clipboard saved → polished text copied → Cmd/Ctrl+V sent via `enigo` →
    original clipboard restored → history appended. The pill shows **Pasted ✓**
-   on its next summon. A superseded turn (cancelled, or replaced by a newer
-   one, while the Brain worked) never inserts — not even its fallback text.
+   on its next summon — or **Pasted (basic cleanup)** when the Brain was
+   unreachable and the dictionary-only text went in. A superseded turn
+   (cancelled, or replaced by a newer one, while the Brain worked) never
+   inserts — not even its fallback text.
 6. **Gate closed** — `401/402/403` are four honest sentences (Sign in /
    Upgrade / Reinstall / Wait), never a spinner. The observation is also
    reported once as a `POST /v1/risk` signal; the desktop decides.
