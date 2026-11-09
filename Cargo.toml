@@ -39,8 +39,8 @@ global-hotkey = "0.9"
 tray-icon = "0.26"
 
 # Dictate-anywhere insertion: save the clipboard, copy the polished text, send
-# Cmd/Ctrl+V, then restore what was there. `enigo` sends the paste keystroke;
-# `arboard` is the clipboard save/restore.
+# Cmd/Ctrl+V. The dictation stays on the clipboard for re-pasting; `enigo`
+# sends the paste keystroke and `arboard` is the clipboard save/copy.
 arboard = "3"
 enigo = "0.6"
 
