@@ -1,0 +1,71 @@
+# Working contract for agents — MelioraWisper
+
+MelioraWisper is the dictate-anywhere extension: a native Rust + GPUI pill that
+borrows the desktop's microphone, transcription and Brain, polishes the words,
+and pastes them into whatever app has focus. `README.md` says what it is,
+`docs/ui-spec.md` says what it looks like, `THREAT-MODEL.md` says what it must
+never do. Read the document for the layer you are touching.
+
+The desktop owns the extension contract. The wire shapes, the three gate
+states, the discovery file and the health reasons live in the desktop repo's
+`doc/meliora-extensions-contract.md` and `doc/extension-client-guide.md` —
+not here. This repo consumes them; it does not reinterpret them.
+
+## One file per commit
+
+- **One file, one reason.** If a change touches five files, that is five
+  commits. Do not fold a fix, a test, a doc and a formatting pass into one
+  commit because they happened in the same hour.
+- **Never bundle.** No `git add -A`, `git add .`, or `git commit -a`. Stage the
+  exact path (`git add src/core/polish.rs`). Someone else's dirty file is not
+  yours to sweep up; leave it unstaged and say so.
+- **Commit as each file reaches its final state**, while `cargo test` passes,
+  then continue. Do not save a session's work for one drop at the end.
+- **Manifest and lockfile travel together:** `Cargo.toml` + `Cargo.lock`. That
+  is the only sanctioned multi-file commit.
+- **Never rewrite pushed history** unless the user asks; add a correcting
+  commit instead. This repo stays local until the user adds an origin — do not
+  push, do not set a remote.
+
+## Checks before committing
+
+- `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
+- Packaging: `./build.sh --dry-run`, and a real `./build.sh --mac` when the
+  Info.plist or bundle contents move.
+- Preserve the tested command's exit status when filtering (`set -o pipefail`).
+  A trimmed success message is not a passing test, and a failure is never fixed
+  by weakening the assertion or skipping the test.
+- Native rendering (pill, waveform, focus loss, paste into a third-party app)
+  cannot be proven from CI or a headless run. Say what ran, and what needs a
+  human on the machine.
+
+## Invariants that break the product
+
+- **The desktop is authoritative.** The mic, VAD, transcription, polish model
+  and entitlement all live behind `127.0.0.1:8791`. This app never opens its
+  own microphone, never ships a second STT engine, and never invents levels
+  where real `voiceLevel` frames exist.
+- **The token stays in Rust.** It is read from `meliora-extensions.json`,
+  held in `core`, and never enters a view, a log, a history file or an error
+  string. A `Debug` that prints it fails review.
+- **The window is the card.** GPUI's blurred window is the material; the
+  native content view is rounded to the card radius so the blur never shows a
+  square corner. Pill 440 × 96, panel 440 × 392, seam 10, radius 48. The drawn
+  radius is the visible edge, rimmed by the 1pt hairline.
+- **Insertion is explicit and reversible.** A paste happens only after a
+  committed final transcript plus an explicit user gesture (release, Enter, or
+  Insert). The clipboard is saved before and restored after; a failed restore
+  is reported, not hidden.
+- **Names, transcripts and answers are data.** Rendered as text, never as
+  markup, never as a command. A dictionary word never becomes a shell action.
+- **No remote assets.** Icons are embedded; fonts are the system's.
+- **The core does not know a window exists.** It reports through `EventSink`
+  and `UiEvent`; platform handles, focus and pixels stay in `src/ui` and
+  `src/host.rs`.
+
+## Honest verification
+
+Say which checks ran, which were only read, and what a human should look at.
+Do not claim a Windows result from macOS, and do not describe a paste you did
+not see land in a real app. If the desktop was in use, do not hijack it to
+test; leave the on-screen check to the user.
