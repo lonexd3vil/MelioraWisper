@@ -10,10 +10,10 @@ Desktop, reached over the loopback extensions API (`meliora-extensions.json`,
 protocol 2, per-launch token). This app asks and renders; the desktop decides
 and speaks.
 
-> **Status: scaffold with real seams.** Discovery, the health gate, the voice
+> **Status: the end-to-end loop works.** Discovery, the health gate, the voice
 > session, interim/final transcripts, Brain polish, dictionary + per-app
-> style, clipboard-restore insertion, history and the risk signal are all
-> wired to the real contract shapes. The pill renders live levels and the
+> style + snippets, clipboard insertion with clipboard history, dictation
+> history and the risk signal are all wired to the real contract shapes. The pill renders live levels and the
 > transcript; a human on macOS still needs to accept the mic prompt, press the
 > hotkey in a real app, and watch the paste land.
 
@@ -21,7 +21,7 @@ Wispr Flow parity, in Meliora terms:
 
 | Flow does | Wispr does |
 |---|---|
-| Speak into any app | Global hotkey (default **Fn held** → `ctrl+space` fallback); paste into the focused field via clipboard save → copy → paste → restore |
+| Speak into any app | Hold **Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY`); paste into the focused field via clipboard save → copy → Cmd/Ctrl+V, dictation stays on the clipboard |
 | Cleans up while you speak | Interim text on the pill; final transcript polished by the desktop Brain (`POST /v1/inference/chat`): filler removed, punctuation, casing, numbers formatted |
 | Spells names right | Personal dictionary (`dictionary.json`) applied before polish and sent as context, so `Liora`, `Unravler`, `Meliora` survive transcription |
 | 100+ languages, whisper mode | Asks the desktop's own transcriber: whatever the desktop's voice session hears is what Wispr shows; no second language list is invented here |
@@ -72,11 +72,12 @@ Dock tile; that is the bundle/desktop difference, not a setting in the code.
    system prompt. What the Brain returns is what gets pasted.
 5. **Insert** — on a worker thread, so the GPU frame never hitches:
    clipboard saved → polished text copied → Cmd/Ctrl+V sent via `enigo` →
-   original clipboard restored → history appended. The pill shows **Pasted ✓**
-   on its next summon — or **Pasted (basic cleanup)** when the Brain was
-   unreachable and the dictionary-only text went in. A superseded turn
-   (cancelled, or replaced by a newer one, while the Brain worked) never
-   inserts — not even its fallback text.
+   dictation stays on the clipboard (paste it again anywhere) → displaced
+   text kept in clipboard history → dictation appended to history. The pill
+   shows **Pasted ✓** on its next summon — or **Pasted (basic cleanup)**
+   when the Brain was unreachable and the dictionary-only text went in.
+   A superseded turn (cancelled, or replaced by a newer one, while the
+   Brain worked) never inserts — not even its fallback text.
 6. **Gate closed** — `401/402/403` are four honest sentences (Sign in /
    Upgrade / Reinstall / Wait), never a spinner. The observation is also
    reported once as a `POST /v1/risk` signal; the desktop decides.
@@ -96,12 +97,14 @@ view.
 - `styles.json` — per-app tone (`{"Mail": "formal, terse"}`), appended to
   the polish instruction; `default` covers every other app.
 - `history.json` — last 200 pastes, newest first, with a Clear action.
+- `clipboard-history.json` — last 20 clipboard texts, newest first; row 0 is
+  what is on the clipboard now. Same Clear action.
 
 Layout
 
 ```
 src/main.rs          builds the core, opens the pill, pumps core → view events
-src/host.rs          hotkey, tray, clipboard save/restore, paste keystroke
+src/host.rs          hotkey, tray, clipboard save/copy, paste keystroke
 src/ui/mod.rs        theme + WisprApp (pill / transcript / history / settings)
 src/ui/icons.rs      embedded SVG glyphs (mic, check, history, gear)
 src/core/mod.rs      EventSink / UiEvent, data_root / store_dir
@@ -112,6 +115,8 @@ src/core/polish.rs   cleanup prompt, dictionary + style application
 src/core/inserter.rs  paste plan (clipboard dance + snippet expansion)
 src/core/dictionary.rs personal word list, 0600 file
 src/core/history.rs   past dictations, visible list + clear
+src/core/clipboard.rs clipboard history, newest first, copy-again keys
+src/core/snippets.rs  trigger → body, pasted never run
 src/core/hotkey.rs   chord parsing, display label, settings persistence
 docs/ui-spec.md      dimensions, tokens, states, keyboard
 docs/bridge-notes.md which desktop routes are used, and which are not
