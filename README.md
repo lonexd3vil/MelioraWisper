@@ -35,9 +35,11 @@ Wispr Flow parity, in Meliora terms:
 cargo run
 ```
 
-Press **Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` / `alt+space` /
-`cmd+shift+space`) to summon. Hold to dictate, release to polish + insert.
-`Esc` cancels, `Enter` inserts without releasing, `⌘,` opens Settings.
+Press and **hold Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` /
+`alt+space` / `cmd+shift+space`) to dictate; **release to polish + auto-paste**
+into the focused app. `Esc` cancels, `Enter` retries a paste that failed,
+`⌘,` opens Settings, `⌘H` opens History. A tray click toggles instead (no
+release edge): click Dictate to start, click again — or `Esc` — to stop.
 
 | Env | Effect |
 |---|---|
@@ -68,9 +70,11 @@ Dock tile; that is the bundle/desktop difference, not a setting in the code.
 4. **Polish** — dictionary + app style applied, then one
    `POST /v1/inference/chat {target: brain, stream: false}` with a cleanup
    system prompt. What the Brain returns is what gets pasted.
-5. **Insert** — clipboard saved → polished text copied → Cmd/Ctrl+V sent via
-   `enigo` → original clipboard restored. The pill shows **Pasted ✓** with
-   Undo (restores focus, does not unsend).
+5. **Insert** — on a worker thread, so the GPU frame never hitches:
+   clipboard saved → polished text copied → Cmd/Ctrl+V sent via `enigo` →
+   original clipboard restored → history appended. The pill shows **Pasted ✓**
+   on its next summon. A superseded turn (cancelled, or replaced by a newer
+   one, while the Brain worked) never inserts — not even its fallback text.
 6. **Gate closed** — `401/402/403` are four honest sentences (Sign in /
    Upgrade / Reinstall / Wait), never a spinner. The observation is also
    reported once as a `POST /v1/risk` signal; the desktop decides.
@@ -80,7 +84,18 @@ receives meter values and text, and sends text. The per-launch token lives in
 Rust (`core::bridge::Discovery` redacts it in `Debug`) and never enters the
 view.
 
-## Layout
+## User files (all `0600`, all editable while Wisper is closed):
+
+- `settings.json` — hotkey chord.
+- `dictionary.json` — words and `from → to` corrections the polish step
+  applies and sends to the Brain as the spelling hint.
+- `snippets.json` — `[{trigger, body}]`; dictating `addr` pastes the full
+  address. A snippet is pasted, never run.
+- `styles.json` — per-app tone (`{"Mail": "formal, terse"}`), appended to
+  the polish instruction; `default` covers every other app.
+- `history.json` — last 200 pastes, newest first, with a Clear action.
+
+Layout
 
 ```
 src/main.rs          builds the core, opens the pill, pumps core → view events
