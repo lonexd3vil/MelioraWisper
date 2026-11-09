@@ -53,6 +53,8 @@ resvg = "0.45"
 # Case- and accent-insensitive dictionary matching.
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+objc2-core-foundation = "0.3"
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
