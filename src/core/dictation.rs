@@ -78,25 +78,29 @@ impl DictationManager {
     }
 
     /// Hotkey pressed: ask the desktop to open the mic.
-    pub fn start(&self) {
+    pub fn start(self: &Arc<Self>) {
         let generation = self.next_generation();
         *self.phase.lock().unwrap() = TurnPhase::Listening;
         *self.raw.lock().unwrap() = String::new();
         (self.sink)(UiEvent::Dictation(DictationEvent::Listening));
-        let data_root = self.data_root.clone();
-        let sink = self.sink.clone();
+        let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let result = Bridge::connect(&data_root).and_then(|bridge| {
+            let result = Bridge::connect(&this.data_root).and_then(|bridge| {
                 bridge.voice_command("startVoice").map(|_| ())?;
                 check_serving_while_refused(&bridge);
                 Ok(())
             });
             if let Err(error) = result {
-                let _ = generation;
-                sink(UiEvent::Dictation(DictationEvent::Failed {
-                    message: error.message(),
-                }));
-                sink(UiEvent::Dictation(DictationEvent::Cancelled));
+                // The mic never opened, so the turn is over — not listening.
+                // Leaving the phase alone parks the pill in its recording
+                // shape (waveform + ✓/✕) until the idle timeout fires.
+                if this.is_current(generation) {
+                    *this.phase.lock().unwrap() = TurnPhase::Idle;
+                    this.set_hands_free(false);
+                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                        message: error.message(),
+                    }));
+                }
             }
         });
     }
