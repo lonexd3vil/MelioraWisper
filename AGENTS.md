@@ -54,8 +54,9 @@ not here. This repo consumes them; it does not reinterpret them.
   radius is the visible edge, rimmed by the 1pt hairline.
 - **Insertion is explicit and reversible.** A paste happens only after a
   committed final transcript plus an explicit user gesture (release, Enter, or
-  Insert). The clipboard is saved before and restored after; a failed restore
-  is reported, not hidden.
+  Insert). The clipboard is saved before; the dictation stays on it after,
+  and the displaced text is kept in the visible clipboard history; a failed
+  step is reported, not hidden.
 - **Names, transcripts and answers are data.** Rendered as text, never as
   markup, never as a command. A dictionary word never becomes a shell action.
 - **No remote assets.** Icons are embedded; fonts are the system's.
