@@ -1,0 +1,14 @@
+# Rust
+/target/
+
+# OS
+.DS_Store
+
+# Local settings and history
+*.local.json
+
+# Build output of ./build.sh
+dist/
+
+# Logs and scratch
+.tmp/
