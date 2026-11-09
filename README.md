@@ -1,0 +1,116 @@
+# MelioraWisper
+
+Dictate anywhere. Press the summon hotkey, speak, release — clean, formatted
+text lands in whatever app has focus.
+
+**Rust + GPUI** — the pill, the waveform, the transcript and every pixel are
+drawn by Zed's GPU toolkit. There is no WebView and no second speech engine:
+the microphone, the transcription and the polish model all belong to Meliora
+Desktop, reached over the loopback extensions API (`meliora-extensions.json`,
+protocol 2, per-launch token). This app asks and renders; the desktop decides
+and speaks.
+
+> **Status: scaffold with real seams.** Discovery, the health gate, the voice
+> session, interim/final transcripts, Brain polish, dictionary + per-app
+> style, clipboard-restore insertion, history and the risk signal are all
+> wired to the real contract shapes. The pill renders live levels and the
+> transcript; a human on macOS still needs to accept the mic prompt, press the
+> hotkey in a real app, and watch the paste land.
+
+Wispr Flow parity, in Meliora terms:
+
+| Flow does | Wispr does |
+|---|---|
+| Speak into any app | Global hotkey (default **Fn held** → `ctrl+space` fallback); paste into the focused field via clipboard save → copy → paste → restore |
+| Cleans up while you speak | Interim text on the pill; final transcript polished by the desktop Brain (`POST /v1/inference/chat`): filler removed, punctuation, casing, numbers formatted |
+| Spells names right | Personal dictionary (`dictionary.json`) applied before polish and sent as context, so `Liora`, `Unravler`, `Meliora` survive transcription |
+| 100+ languages, whisper mode | Asks the desktop's own transcriber: whatever the desktop's voice session hears is what Wispr shows; no second language list is invented here |
+| Per-app style, snippets | Per-app style rules (`styles.json`, e.g. terse in chat, formal in mail); snippet expansion (`snip` → full text) before insertion |
+| History, retry | Every dictation persisted (`history.json`, text + app + time) with Reuse and Copy; a failed paste leaves the text on the clipboard, never lost |
+| Works offline-ish | Without a desktop it says **Desktop offline** and keeps history; without entitlement it shows the desktop's own `reason` and waits |
+
+## Run it
+
+```sh
+cargo run
+```
+
+Press **Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` / `alt+space` /
+`cmd+shift+space`) to summon. Hold to dictate, release to polish + insert.
+`Esc` cancels, `Enter` inserts without releasing, `⌘,` opens Settings.
+
+| Env | Effect |
+|---|---|
+| `MELIORA_WISPR_HOTKEY=alt+space` | override the summon chord for one run |
+| `MELIORA_WISPR_PIN=1` | do not hide when the pill loses focus |
+| `MELIORA_EXTENSIONS_LOCKFILE=/path/to/meliora-extensions.json` | use one explicit desktop discovery file |
+
+### Build a bundle
+
+```sh
+./build.sh --mac          # dist/MelioraWisper.app (ad-hoc signed, LSUIElement)
+./build.sh --mac --universal
+./build.sh --windows      # dist/MelioraWisper.exe, built on Windows
+./build.sh --dry-run      # print every step
+```
+
+The macOS bundle declares `LSUIElement`, so the app lives in the menu bar,
+not the Dock. Running the raw `cargo run` binary during development shows a
+Dock tile; that is the bundle/desktop difference, not a setting in the code.
+
+## How dictation flows
+
+1. **Summon** — hotkey or tray. Wispr reads the discovery file, checks the pid
+   is alive and `protocol == 2`, then asks `GET /v1/health`.
+2. **Listen** — `POST /v1/voice/command {startVoice}`; `WS /v1/voice/events`
+   streams `voiceLevel` (~60 Hz bars), `transcriptInterim`, `assistantPhase`.
+3. **Release** — `stopVoice`; the committed line arrives as `transcriptFinal`.
+4. **Polish** — dictionary + app style applied, then one
+   `POST /v1/inference/chat {target: brain, stream: false}` with a cleanup
+   system prompt. What the Brain returns is what gets pasted.
+5. **Insert** — clipboard saved → polished text copied → Cmd/Ctrl+V sent via
+   `enigo` → original clipboard restored. The pill shows **Pasted ✓** with
+   Undo (restores focus, does not unsend).
+6. **Gate closed** — `401/402/403` are four honest sentences (Sign in /
+   Upgrade / Reinstall / Wait), never a spinner. The observation is also
+   reported once as a `POST /v1/risk` signal; the desktop decides.
+
+No audio and no API key ever cross this boundary in either direction: Wispr
+receives meter values and text, and sends text. The per-launch token lives in
+Rust (`core::bridge::Discovery` redacts it in `Debug`) and never enters the
+view.
+
+## Layout
+
+```
+src/main.rs          builds the core, opens the pill, pumps core → view events
+src/host.rs          hotkey, tray, clipboard save/restore, paste keystroke
+src/ui/mod.rs        theme + WisprApp (pill / transcript / history / settings)
+src/ui/icons.rs      embedded SVG glyphs (mic, check, history, gear)
+src/core/mod.rs      EventSink / UiEvent, data_root / store_dir
+src/core/bridge.rs   discovery + pid check + health gate + voice/inference calls
+src/core/session.rs  single event socket, hello frame, risk signal
+src/core/dictation.rs turn state machine (idle → listening → polishing → done)
+src/core/polish.rs   cleanup prompt, dictionary + style application
+src/core/inserter.rs  paste plan (clipboard dance + snippet expansion)
+src/core/dictionary.rs personal word list, 0600 file
+src/core/history.rs   past dictations, visible list + clear
+src/core/hotkey.rs   chord parsing, display label, settings persistence
+docs/ui-spec.md      dimensions, tokens, states, keyboard
+docs/bridge-notes.md which desktop routes are used, and which are not
+THREAT-MODEL.md      what this app must never do, and why
+```
+
+## Tests and checks
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+./build.sh --dry-run
+```
+
+`cargo test` covers hotkey parsing, dictionary normalization, polish-prompt
+assembly, snippet expansion, history capping, bridge protocol gating and token
+redaction. A human still checks: the pill edge/seam/blur, the mic prompt, one
+paste into a real third-party app, and the four gate sentences.
