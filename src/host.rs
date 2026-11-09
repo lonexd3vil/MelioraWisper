@@ -125,6 +125,28 @@ pub fn unhide() {
 #[cfg(not(target_os = "macos"))]
 pub fn unhide() {}
 
+/// Bring the app forward. An accessory app's new window is created and drawn
+/// but cannot become key until the app is active — it looks painted and then
+/// ignores every click, which reads as a hung window.
+#[cfg(target_os = "macos")]
+pub fn activate() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe {
+        // `NSApp activateIgnoringOtherApps:` is a no-op for an accessory app
+        // that is not frontmost; activating the running application is what
+        // makes the new window key, and a non-key window ignores every click.
+        let running: *mut AnyObject = msg_send![class!(NSRunningApplication), currentApplication];
+        // NSApplicationActivateIgnoringOtherApps
+        let _: bool = msg_send![running, activateWithOptions: 2usize];
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, activateIgnoringOtherApps: true];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn activate() {}
+
 /// Make this process a menu-bar agent: no Dock tile, no Cmd+Tab entry, no app
 /// menu. The bundle declares `LSUIElement`, but a plain `cargo run` binary has
 /// no bundle for the system to read that from, so the policy is also set at
