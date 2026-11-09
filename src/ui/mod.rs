@@ -36,7 +36,7 @@ use gpui::{
 use crate::core::clipboard::ClipboardHistory;
 use crate::core::dictation::{history_text, DictationManager, TurnPhase};
 use crate::core::history::History;
-use crate::core::{DictationEvent, EventSink, LevelFrame, SessionState, UiEvent};
+use crate::core::{DictationEvent, EventSink, LevelFrame, MicState, SessionState, UiEvent};
 use crate::ui::glyph::Glyphs;
 use crate::ui::icons::Tint;
 use crate::ui::menu::TrayMenu;
@@ -134,6 +134,7 @@ pub struct WisperApp {
     status: String,
     status_bad: bool,
     session_ready: bool,
+    mic_state: MicState,
     interim: String,
     polished: String,
     pasted: bool,
@@ -172,6 +173,7 @@ impl WisperApp {
             status: "Waiting for Meliora…".to_string(),
             status_bad: false,
             session_ready: false,
+            mic_state: MicState::Unknown,
             interim: String::new(),
             polished: String::new(),
             pasted: false,
@@ -520,6 +522,16 @@ impl WisperApp {
                     self.status_bad = true;
                 }
             },
+            UiEvent::Mic(state) => {
+                // A refusal is worth one sentence, once: the desktop has already
+                // asked the OS on its first check, and repeating it every poll
+                // would be a pill that nags.
+                let denied_now = state == MicState::Denied && self.mic_state != MicState::Denied;
+                self.mic_state = state;
+                if denied_now {
+                    self.set_notice("Allow Meliora the microphone", true, cx);
+                }
+            }
             UiEvent::Levels(frame) => {
                 let LevelFrame {
                     rms,
