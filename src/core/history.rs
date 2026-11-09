@@ -1,0 +1,69 @@
+//! Dictation history: what was pasted, where, and when.
+//!
+//! A visible list with a clear action — the same privacy posture as Search's
+//! index inspector. Plain text plus the frontmost app name; never the token,
+//! never audio. `0600`, capped at 200 rows.
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::restrict_file;
+
+const MAX_ROWS: usize = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryRow {
+    pub text: String,
+    pub app: String,
+    pub at: String,
+}
+
+pub struct History {
+    path: std::path::PathBuf,
+    pub rows: Vec<HistoryRow>,
+}
+
+impl History {
+    pub fn new(store: &std::path::Path) -> Self {
+        let path = store.join("history.json");
+        let rows = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<HistoryRow>>(&raw).ok())
+            .unwrap_or_default();
+        Self { path, rows }
+    }
+
+    pub fn push(&mut self, text: String, app: String) {
+        let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        self.rows.insert(0, HistoryRow { text, app, at });
+        self.rows.truncate(MAX_ROWS);
+        self.save();
+    }
+
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.save();
+    }
+
+    fn save(&self) {
+        if let Ok(raw) = serde_json::to_string_pretty(&self.rows) {
+            let _ = std::fs::write(&self.path, raw);
+            restrict_file(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_caps_at_two_hundred_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::new(dir.path());
+        for i in 0..250 {
+            history.push(format!("row {i}"), "Mail".to_string());
+        }
+        assert_eq!(history.rows.len(), 200);
+        assert_eq!(history.rows[0].text, "row 249");
+    }
+}
