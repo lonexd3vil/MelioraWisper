@@ -1,9 +1,10 @@
 //! Insertion: get the polished words into the focused app.
 //!
 //! The Wispr-Flow-shaped answer is the clipboard dance: save what the user
-//! had, copy the dictation, send Cmd/Ctrl+V, restore the original. A failed
-//! restore is reported, never hidden — silently keeping the dictation on the
-//! clipboard pastes it again later in the wrong place.
+//! had, copy the dictation, send Cmd/Ctrl+V. The dictation stays on the
+//! clipboard afterwards so it can be pasted again anywhere, and the
+//! displaced text is kept in the visible clipboard history — nothing is
+//! silently lost, nothing is silently restored over the dictation.
 //!
 //! Nothing here reads the screen, injects into another process, or types
 //! without a committed final transcript plus an explicit user gesture. The
