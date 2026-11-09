@@ -50,7 +50,7 @@ selection a white wash (20/255), never an outline.
 | State | Panel |
 |---|---|
 | Pill | field + mic dot + footer, nothing else |
-| Transcript | interim line live, polished result with caret once the Brain answers |
+| Transcript | interim line live; polished result auto-pastes on arrival and the pill hides — Enter only retries a failed paste |
 | History | last 200 pastes, newest first, each with app + time; Clear button |
 | Settings | hotkey editor, auto-polish switch, per-app style rows, dictionary count |
 | Closed | the desktop's own `reason`/`error` sentence, never a spinner |
@@ -63,9 +63,12 @@ selection a white wash (20/255), never an outline.
 | release hotkey | stop, polish, stage the paste |
 | Enter / Insert | paste the staged text now |
 | Esc | cancel the turn (stops the mic, pastes nothing) |
+| hold hotkey | start dictation (desktop `startVoice`) |
+| release hotkey | stop the mic; the polished text auto-pastes |
 | `⌘,` | open Settings |
 | `⌘H` | open History |
 | `⌘Q` | quit |
+| `⌘H` | open History |
 
 Clicking the pill returns focus to it; losing focus hides the pill unless
 `MELIORA_WISPR_PIN=1`. The panel never resizes per keystroke and never
