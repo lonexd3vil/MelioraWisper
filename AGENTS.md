@@ -44,7 +44,12 @@ not here. This repo consumes them; it does not reinterpret them.
 - **The desktop is authoritative.** The mic, VAD, transcription, polish model
   and entitlement all live behind `127.0.0.1:8791`. This app never opens its
   own microphone, never ships a second STT engine, and never invents levels
-  where real `voiceLevel` frames exist.
+  where real `voiceLevel` frames exist. Its microphone permission is the
+  desktop's to hold and only the desktop can raise the OS prompt, so the pill
+  watches `micPermission` on `GET /v1/voice/status` and, when it is not
+  granted, asks the desktop to prompt for itself with the
+  `requestMicPermission` command. A refusal gets one pill sentence, never a
+  repeating nag.
 - **The token stays in Rust.** It is read from `meliora-extensions.json`,
   held in `core`, and never enters a view, a log, a history file or an error
   string. A `Debug` that prints it fails review.
