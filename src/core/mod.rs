@@ -59,6 +59,9 @@ pub enum DictationEvent {
         raw: String,
         polished: String,
         app: String,
+        /// True when the Brain was unreachable and the deterministic
+        /// dictionary cleanup inserted instead. The pill must say so.
+        fallback: bool,
     },
     Pasted {
         text: String,
