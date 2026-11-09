@@ -64,11 +64,9 @@ fn main() {
                 sink.clone(),
             ));
             let session = Arc::new(ExtensionSession::new(data_root.clone(), sink.clone()));
-            session.start();
-
-            // Bottom centre, just above the Dock: the notch a dictation pill
-            // belongs in. The frame is transparent and the card draws itself,
-            // so no native corner or blur can leak past the capsule.
+            session.start(); // Bottom centre, clear of the Dock: the notch a dictation pill
+                             // belongs in. The frame is transparent and the card draws itself,
+                             // so no native corner or blur can leak past the capsule.
             let bounds = {
                 let display = cx.primary_display();
                 let (x, y) = display
@@ -76,7 +74,12 @@ fn main() {
                         let bounds = display.bounds();
                         (
                             bounds.origin.x + bounds.size.width / 2.0 - px(ui::WINDOW_W / 2.0),
-                            bounds.origin.y + bounds.size.height - px(ui::WINDOW_H) - px(18.),
+                            // A pill on the display's bottom edge is drawn
+                            // behind the Dock, which owns a higher window
+                            // level: it has to float above the Dock band.
+                            bounds.origin.y + bounds.size.height
+                                - px(ui::WINDOW_H)
+                                - px(ui::CLEARANCE),
                         )
                     })
                     .unwrap_or((px(200.), px(600.)));
@@ -88,7 +91,7 @@ fn main() {
                 titlebar: None,
                 focus: false,
                 show: true,
-                kind: WindowKind::Normal,
+                kind: WindowKind::PopUp,
                 is_resizable: false,
                 is_minimizable: false,
                 is_movable: true,
