@@ -155,7 +155,7 @@ fn main() {
                         pump_dictation.on_final(raw.clone(), app);
                     }
                     match event {
-                        UiEvent::Shell(ShellEvent::Toggle | ShellEvent::Summon) => {
+                        UiEvent::Shell(ShellEvent::Summon) => {
                             let _ = cx.update(|cx| {
                                 host::unhide();
                                 cx.activate(true);
@@ -163,6 +163,9 @@ fn main() {
                             let _ = any_window.update(cx, |_, window, app| {
                                 view.update(app, |view, cx| view.summon(window, cx));
                             });
+                        }
+                        UiEvent::Shell(ShellEvent::Release) => {
+                            let _ = view.update(cx, |view, cx| view.release(cx));
                         }
                         UiEvent::Shell(ShellEvent::ShowSettings) => {
                             let _ = cx.update(|cx| {
