@@ -71,6 +71,7 @@ pub struct WisperApp {
     status_bad: bool,
     interim: String,
     polished: String,
+    pasted: bool,
     last_app: String,
     levels: [f32; 5],
     rms: f32,
@@ -104,6 +105,7 @@ impl WisperApp {
             status_bad: false,
             interim: String::new(),
             polished: String::new(),
+            pasted: false,
             last_app: String::new(),
             levels: [0.0; 5],
             rms: 0.0,
@@ -118,10 +120,26 @@ impl WisperApp {
     pub fn attach_window(&mut self, _window: AnyWindowHandle) {}
 
     /// Summoned: open the mic on the desktop and show the transcript panel.
-    /// Hiding the pill never stops a turn; only Esc does.
+    /// Summoning mid-turn cancels it instead of stacking a second one — a
+    /// tray click has no release edge, so the toggle is the stop.
     pub fn summon(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.core.handle.start();
-        self.view = View::Transcript;
+        match self.core.dictation.phase() {
+            TurnPhase::Listening | TurnPhase::Polishing => {
+                self.core.handle.cancel();
+            }
+            _ => {
+                self.core.handle.start();
+                self.view = View::Transcript;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Hotkey released: close the mic. The committed line arrives on the
+    /// socket, the pump hands it to the turn manager, and the polished text
+    /// pastes itself into the focused app.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.core.dictation.stop();
         cx.notify();
     }
 
@@ -144,9 +162,11 @@ impl WisperApp {
         cx.notify();
     }
 
-    /// Enter: paste the staged polish into the focused app. Only a committed
-    /// final pastes; interim text is display only, always.
-    fn insert_staged(&mut self, cx: &mut Context<Self>) {
+    /// Paste the staged polish into the focused app, on a worker thread so
+    /// the clipboard dance and the paste keystroke never hitch the GPU frame.
+    /// Only a committed final pastes; interim text is display only, always.
+    /// A turn pastes once: after `Pasted`, Enter is a no-op, not a duplicate.
+    fn paste_current(&mut self, cx: &mut Context<Self>) {
         if self.polished.trim().is_empty() {
             self.toast = Some((
                 "Nothing staged yet — dictate first".to_string(),
@@ -155,19 +175,23 @@ impl WisperApp {
             cx.notify();
             return;
         }
-        let text = self.polished.clone();
-        match crate::host::insert_text(&text) {
-            Ok(()) => {
-                let mut history = History::new(&self.core.store);
-                history.push(history_text(&self.interim, &text), self.last_app.clone());
-                self.history = history.rows;
-                self.view = View::Pill;
-                (self.sink)(UiEvent::Dictation(DictationEvent::Pasted { text }));
-            }
-            Err(message) => {
-                (self.sink)(UiEvent::Dictation(DictationEvent::Failed { message }));
-            }
+        if self.pasted {
+            return;
         }
+        self.pasted = true;
+        let text = self.polished.clone();
+        let interim = self.interim.clone();
+        let app = self.last_app.clone();
+        let store = self.core.store.clone();
+        let sink = self.sink.clone();
+        std::thread::spawn(move || match crate::host::insert_text(&text) {
+            Ok(()) => {
+                let mut history = History::new(&store);
+                history.push(history_text(&interim, &text), app);
+                sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
+            }
+            Err(message) => sink(UiEvent::Dictation(DictationEvent::Failed { message })),
+        });
         cx.notify();
     }
 
@@ -180,7 +204,7 @@ impl WisperApp {
     fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => self.cancel_turn(cx),
-            "enter" => self.insert_staged(cx),
+            "enter" => self.paste_current(cx),
             _ => {}
         }
     }
@@ -239,15 +263,18 @@ impl WisperApp {
                 self.interim = raw;
                 self.polished = polished;
                 self.last_app = app;
-                self.toast = Some((
-                    "Polished — Enter to paste, Esc to drop".to_string(),
-                    std::time::Instant::now(),
-                ));
+                self.pasted = false;
+                // The release was the gesture: the polished text goes into
+                // the focused app on its own. Enter only retries a paste
+                // that failed.
+                self.paste_current(cx);
+                return;
             }
             UiEvent::Dictation(DictationEvent::Pasted { text }) => {
                 self.polished = text;
                 self.last_app.clear();
                 self.view = View::Pill;
+                self.toast = Some(("Pasted ✓".to_string(), std::time::Instant::now()));
             }
             UiEvent::Dictation(DictationEvent::Cancelled) => {
                 self.view = View::Pill;
