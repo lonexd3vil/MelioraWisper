@@ -1,0 +1,635 @@
+//! The client for the Meliora Extensions server.
+//!
+//! Implements the reader half of the desktop's
+//! `doc/meliora-extensions-contract.md` and `doc/extension-client-guide.md`:
+//! discovery file, pid liveness, protocol gate, health gate, voice commands
+//! and one non-streaming inference call for polish.
+//!
+//! Rules kept here, inherited from meliora-search:
+//!
+//! * **Discovery is a file, not a guess.** `meliora-extensions.json` names the
+//!   port and the per-launch token; the pid must be alive and `protocol` must
+//!   be 2. A stale file is a leftover from a crash, not a desktop to talk to.
+//! * **The token stays in Rust.** Nothing here returns it, logs it or puts it
+//!   in an error string. `Debug` redacts it.
+//! * **The desktop is authoritative.** Readiness, entitlement and the polished
+//!   words come from the desktop. Nothing here fabricates a transcript.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// The file the desktop writes while entitled.
+pub const DISCOVERY_FILE: &str = "meliora-extensions.json";
+/// The contract's default port. A discovery file's `port` always wins.
+pub const DEFAULT_PORT: u16 = 8791;
+/// The only wire version this build understands.
+pub const PROTOCOL: u32 = 2;
+
+const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
+const CHAT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The discovery document, exactly the fields the contract promises.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Discovery {
+    pub app: String,
+    pub protocol: u32,
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub lockfile: String,
+}
+
+impl Discovery {
+    pub fn lockfile(&self) -> &str {
+        if self.lockfile.is_empty() {
+            "meliora-extensions.json"
+        } else {
+            &self.lockfile
+        }
+    }
+}
+
+/// A `{:?}` of this struct in a log line would hand the bearer token to
+/// whoever reads that output, so the derived `Debug` is replaced with one
+/// that keeps the diagnostics and redacts the credential.
+impl std::fmt::Debug for Discovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Discovery")
+            .field("app", &self.app)
+            .field("protocol", &self.protocol)
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("token", &"[redacted]")
+            .field("started_at", &self.started_at)
+            .field("capabilities", &self.capabilities)
+            .field("lockfile", &self.lockfile)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeError {
+    NotRunning(String),
+    Protocol(String),
+    Http {
+        status: u16,
+        code: String,
+        message: String,
+    },
+    Malformed(String),
+}
+
+impl BridgeError {
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Http { code, .. } => code,
+            _ => "",
+        }
+    }
+
+    /// Only a rate limit or a 5xx is worth one retry. A refused gate
+    /// (`401/402/403`) never changes by asking again in a loop.
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Http { status, .. } => *status == 429 || *status >= 500,
+            _ => false,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotRunning(reason) | Self::Protocol(reason) | Self::Malformed(reason) => {
+                reason.clone()
+            }
+            Self::Http {
+                status, message, ..
+            } => {
+                if message.is_empty() {
+                    format!("Meliora Desktop answered HTTP {status}.")
+                } else {
+                    message.clone()
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for BridgeError {}
+
+fn refusal_code(status: u16, server_code: &str) -> String {
+    let server_code = server_code.trim();
+    if matches!(
+        server_code,
+        "sign_in_required"
+            | "lease_trust_unconfigured"
+            | "entitlement_required"
+            | "build_not_entitled"
+            | "lease_invalid"
+            | "lease_revoked"
+            | "machine_not_bound"
+            | "entitlement_unverified"
+            | "lease_unconfigured"
+    ) {
+        return server_code.to_string();
+    }
+    match status {
+        401 => "sign_in_required".to_string(),
+        402 => "entitlement_required".to_string(),
+        403 => "build_not_entitled".to_string(),
+        _ => server_code.to_string(),
+    }
+}
+
+/// Parse and validate a discovery document without touching the network or the
+/// process table. Pure so the protocol gate is testable with literal JSON.
+pub fn parse_discovery(raw: &str) -> Result<Discovery, BridgeError> {
+    let info: Discovery = serde_json::from_str(raw).map_err(|error| {
+        eprintln!("meliora-wisper: unreadable discovery document: {error}");
+        BridgeError::Malformed(
+            "Meliora Desktop's connection details could not be read. Restart Meliora Desktop, then try again."
+                .into(),
+        )
+    })?;
+    if info.protocol != PROTOCOL {
+        return Err(BridgeError::Protocol(
+            "This build of MelioraWisper is out of date with Meliora Desktop. Update MelioraWisper, then try again."
+                .into(),
+        ));
+    }
+    if info.port == 0 || info.token.trim().is_empty() || info.app.trim().is_empty() {
+        return Err(BridgeError::Malformed(
+            "Meliora Desktop's connection details are incomplete. Restart Meliora Desktop, then try again."
+                .into(),
+        ));
+    }
+    Ok(info)
+}
+
+/// Whether a pid still exists. Signal 0 checks without delivering anything.
+pub fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+            .unwrap_or(true)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+fn read_discovery(path: &Path) -> Result<Discovery, BridgeError> {
+    let raw = std::fs::read_to_string(path).map_err(|error| {
+        eprintln!("meliora-wisper: could not read {}: {error}", path.display());
+        BridgeError::NotRunning(
+            "Meliora Desktop is not sharing its connection details right now. Restart Meliora Desktop, then try again."
+                .into(),
+        )
+    })?;
+    parse_discovery(&raw)
+}
+
+/// One unauthenticated `GET /v1/health`: the gate state before a token exists.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub protocol: u32,
+    #[serde(default)]
+    pub lockfile: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub entitled: Option<bool>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub nonce: String,
+}
+
+impl Health {
+    pub fn is_entitled(&self) -> bool {
+        self.entitled.unwrap_or(true)
+    }
+
+    pub fn refusal_detail(&self) -> String {
+        let error = self.error.trim();
+        if !error.is_empty() {
+            return format!("Meliora Desktop is open but dictation is closed: {error}");
+        }
+        let reason = self.reason.trim();
+        if !reason.is_empty() {
+            return format!("Meliora Desktop is open but dictation is closed ({reason}).");
+        }
+        "Meliora Desktop is open but has not published dictation. Wait a moment and try again."
+            .to_string()
+    }
+
+    pub fn refusal_note(&self) -> String {
+        let reason = self.reason.trim();
+        if reason.is_empty() {
+            "health-only without a reason".to_string()
+        } else {
+            format!("health-only: {reason}")
+        }
+    }
+}
+
+fn health_at(port: u16, timeout: Duration) -> Result<Health, BridgeError> {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .map_err(|error| {
+            eprintln!("meliora-wisper: could not build the health client: {error}");
+            BridgeError::Malformed("Wisper could not prepare its connection.".into())
+        })?;
+    client
+        .get(format!("http://127.0.0.1:{port}/v1/health"))
+        .header("Accept", "application/json")
+        .send()
+        .map_err(|_| {
+            BridgeError::NotRunning(
+                "Meliora Desktop is not answering yet. Open Meliora Desktop, then try again."
+                    .into(),
+            )
+        })?
+        .json::<Health>()
+        .map_err(|error| {
+            eprintln!("meliora-wisper: unreadable health answer: {error}");
+            BridgeError::Malformed(
+                "Meliora Desktop's answer could not be read. Restart Meliora Desktop, then try again."
+                    .into(),
+            )
+        })
+}
+
+fn discovery_paths(data_root: &Path, name: &str, depth: u8) -> Vec<PathBuf> {
+    let mut paths = vec![data_root.join(name)];
+    if depth == 0 {
+        return paths;
+    }
+    if let Ok(entries) = std::fs::read_dir(data_root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if dir.is_dir() {
+                paths.extend(discovery_paths(&dir, name, depth - 1));
+            }
+        }
+    }
+    paths
+}
+
+static DISCOVERY_NOTE: Mutex<Option<String>> = Mutex::new(None);
+
+fn note_discovery_failure(reason: String) {
+    let mut last = DISCOVERY_NOTE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if last.as_deref() == Some(reason.as_str()) {
+        return;
+    }
+    eprintln!("meliora-wisper: {reason}");
+    *last = Some(reason);
+}
+
+fn clear_discovery_failure() {
+    *DISCOVERY_NOTE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+/// Find the live desktop discovery file under the application-support root.
+pub fn find_discovery(data_root: &Path) -> Result<Discovery, BridgeError> {
+    if let Ok(explicit) = std::env::var("MELIORA_EXTENSIONS_LOCKFILE") {
+        if !explicit.trim().is_empty() {
+            let info = read_discovery(Path::new(&explicit))?;
+            if pid_alive(info.pid) {
+                clear_discovery_failure();
+                return Ok(info);
+            }
+            return Err(BridgeError::NotRunning(
+                "Meliora Desktop is not open. Open Meliora Desktop, then try again.".into(),
+            ));
+        }
+    }
+
+    let mut candidates: Vec<Discovery> = Vec::new();
+    let mut rejected: Vec<String> = Vec::new();
+    let mut probe_ports: Vec<u16> = Vec::new();
+
+    let mut consider = |path: PathBuf| match read_discovery(&path) {
+        Ok(info) => {
+            if pid_alive(info.pid) {
+                candidates.push(info);
+            } else {
+                rejected.push("an earlier session has ended".into());
+                if info.port != 0 && !probe_ports.contains(&info.port) {
+                    probe_ports.push(info.port);
+                }
+            }
+        }
+        Err(error) => rejected.push(error.message()),
+    };
+
+    for path in discovery_paths(data_root, DISCOVERY_FILE, 2) {
+        if path.is_file() {
+            consider(path);
+        }
+    }
+
+    candidates.sort_by_key(|info| std::cmp::Reverse(info.started_at.clone()));
+    if let Some(info) = candidates.into_iter().next() {
+        clear_discovery_failure();
+        return Ok(info);
+    }
+
+    let mut detail =
+        String::from("Meliora Desktop is not open. Open Meliora Desktop, then try again.");
+    if !probe_ports.contains(&DEFAULT_PORT) {
+        probe_ports.push(DEFAULT_PORT);
+    }
+    for port in probe_ports {
+        if let Ok(health) = health_at(port, Duration::from_secs(1)) {
+            if !health.is_entitled() {
+                detail = health.refusal_detail();
+            } else {
+                detail.push_str(
+                    " Meliora Desktop is running but has not finished starting up. Wait a moment and try again.",
+                );
+            }
+            break;
+        }
+    }
+    rejected.sort();
+    rejected.dedup();
+    if !rejected.is_empty() {
+        note_discovery_failure(format!("no usable discovery: {}", rejected.join("; ")));
+    }
+    Err(BridgeError::NotRunning(detail))
+}
+
+/// A connected extensions server. One client per operation; loopback only.
+pub struct Bridge {
+    pub info: Discovery,
+    client: reqwest::blocking::Client,
+}
+
+impl Bridge {
+    pub fn connect(data_root: &Path) -> Result<Self, BridgeError> {
+        let info = find_discovery(data_root)?;
+        Self::with_info(info)
+    }
+
+    pub fn with_info(info: Discovery) -> Result<Self, BridgeError> {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| {
+                eprintln!("meliora-wisper: could not build the request client: {error}");
+                BridgeError::Malformed("Wisper could not prepare its connection.".into())
+            })?;
+        Ok(Self { info, client })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.info.port)
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Value, BridgeError> {
+        let mut request = self
+            .client
+            .request(method, self.url(path))
+            .timeout(timeout)
+            .bearer_auth(&self.info.token)
+            .header("Accept", "application/json");
+        if let Some(value) = body {
+            request = request.json(value);
+        }
+        let response = request.send().map_err(|error| {
+            if error.is_connect() {
+                BridgeError::NotRunning(
+                    "Meliora Desktop is not open. Open Meliora Desktop, then try again.".into(),
+                )
+            } else {
+                eprintln!("meliora-wisper: request failed: {error}");
+                BridgeError::NotRunning("Wisper could not reach Meliora Desktop. Try again.".into())
+            }
+        })?;
+
+        let status = response.status();
+        let text = response.text().map_err(|error| {
+            eprintln!("meliora-wisper: could not read an answer: {error}");
+            BridgeError::Malformed("Wisper could not read Meliora Desktop's answer.".into())
+        })?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            eprintln!("meliora-wisper: unreadable answer (HTTP {status}): {error}");
+            BridgeError::Malformed("Meliora Desktop sent an answer Wisper could not read.".into())
+        })?;
+
+        if !status.is_success() {
+            let code = refusal_code(
+                status.as_u16(),
+                value
+                    .pointer("/error/code")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.get("code").and_then(Value::as_str))
+                    .unwrap_or(""),
+            );
+            let mut message = value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("error").and_then(Value::as_str))
+                .or_else(|| value.get("reason").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
+            if message.is_empty() {
+                message = "Meliora Desktop could not answer that request. Try again.".to_string();
+            }
+            if status.as_u16() == 401 {
+                eprintln!(
+                    "meliora-wisper: the token in {} was rejected",
+                    self.info.lockfile()
+                );
+                message = "Meliora Desktop no longer recognises Wisper. Reopen Meliora Desktop so the two can reconnect."
+                    .to_string();
+            }
+            return Err(BridgeError::Http {
+                status: status.as_u16(),
+                code,
+                message,
+            });
+        }
+        Ok(value)
+    }
+
+    /// One of `startVoice` / `stopVoice` / `toggleMute` / `interruptReply`.
+    pub fn voice_command(&self, name: &str) -> Result<Value, BridgeError> {
+        self.request(
+            reqwest::Method::POST,
+            "/v1/voice/command",
+            Some(&json!({ "name": name })),
+            STATUS_TIMEOUT,
+        )
+    }
+
+    /// One non-streaming polish call: `target: brain`, no streaming, one id.
+    /// The caller builds the system prompt in `core::polish`; this only sends it.
+    pub fn polish(&self, system: &str, text: &str, id: &str) -> Result<String, BridgeError> {
+        let body = json!({
+            "target": "brain",
+            "messages": [{ "role": "user", "content": text }],
+            "system": system,
+            "stream": false,
+            "id": id,
+        });
+        let value = self.request(
+            reqwest::Method::POST,
+            "/v1/inference/chat",
+            Some(&body),
+            CHAT_TIMEOUT,
+        )?;
+        if value.get("ok").and_then(Value::as_bool) == Some(false) {
+            let reason = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Meliora Desktop refused the polish request");
+            return Err(BridgeError::Malformed(reason.to_string()));
+        }
+        let reply = value
+            .get("reply")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("text").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        if reply.trim().is_empty() {
+            return Err(BridgeError::Malformed(
+                "Meliora Desktop answered with no text. Try again.".to_string(),
+            ));
+        }
+        Ok(reply)
+    }
+
+    /// `POST /v1/risk` — one typed observation. Advisory: the desktop decides.
+    pub fn report_risk(&self, signal: &Value) -> Result<(), BridgeError> {
+        let _ = self.request(
+            reqwest::Method::POST,
+            "/v1/risk",
+            Some(signal),
+            STATUS_TIMEOUT,
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn discovery_json(protocol: u32, port: u16, token: &str) -> String {
+        format!(
+            r#"{{"app":"melioradesktop","protocol":{protocol},"pid":{},"port":{port},"token":"{token}","startedAt":"2026-11-01T09:41:07.123Z","capabilities":["voice","inference"],"lockfile":"/tmp/meliora-extensions.json"}}"#,
+            std::process::id()
+        )
+    }
+
+    #[test]
+    fn the_contract_protocol_is_accepted() {
+        let info = parse_discovery(&discovery_json(2, 8791, "a63f")).unwrap();
+        assert_eq!(info.port, 8791);
+        assert!(info.capabilities.contains(&"voice".to_string()));
+    }
+
+    #[test]
+    fn an_unknown_protocol_is_refused() {
+        let error = parse_discovery(&discovery_json(1, 8791, "a63f")).unwrap_err();
+        assert!(matches!(error, BridgeError::Protocol(_)));
+    }
+
+    #[test]
+    fn debug_never_prints_the_bridge_token() {
+        let info = parse_discovery(&discovery_json(2, 8791, "mgl-bridge-secret")).unwrap();
+        let rendered = format!("{info:?}");
+        assert!(!rendered.contains("mgl-bridge-secret"));
+        assert!(rendered.contains("[redacted]"));
+    }
+
+    #[test]
+    fn a_missing_port_or_token_is_malformed() {
+        assert!(matches!(
+            parse_discovery(&discovery_json(2, 0, "a63f")),
+            Err(BridgeError::Malformed(_))
+        ));
+        assert!(matches!(
+            parse_discovery(&discovery_json(2, 8791, "  ")),
+            Err(BridgeError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn gate_codes_survive_refusal_mapping() {
+        assert_eq!(
+            refusal_code(402, "entitlement_required"),
+            "entitlement_required"
+        );
+        assert_eq!(refusal_code(401, ""), "sign_in_required");
+        assert_eq!(refusal_code(403, ""), "build_not_entitled");
+    }
+
+    #[test]
+    fn only_rate_limits_and_server_errors_are_retryable() {
+        let retry = BridgeError::Http {
+            status: 429,
+            code: "x".into(),
+            message: "x".into(),
+        };
+        let no_retry = BridgeError::Http {
+            status: 402,
+            code: "entitlement_required".into(),
+            message: "x".into(),
+        };
+        assert!(retry.retryable());
+        assert!(!no_retry.retryable());
+    }
+}
