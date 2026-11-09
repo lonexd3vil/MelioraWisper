@@ -2,9 +2,10 @@
 //!
 //! Everything here is allowed to know the platform. Nothing here knows the
 //! desktop's token: clipboard bytes and keystrokes are content, never
-//! credentials. Insertion is the clipboard dance (save → copy → Cmd/Ctrl+V →
-//! restore) because it works in every app without an accessibility permission;
-//! a failed restore is reported, not hidden.
+//! credentials. Insertion is the clipboard dance (save → copy → Cmd/Ctrl+V)
+//! because it works in every app without an accessibility permission; the
+//! dictation stays on the clipboard afterwards and the displaced text is
+//! kept in the visible clipboard history.
 
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::Duration;
@@ -271,11 +272,14 @@ fn capsule(x: f32, y: f32, x1: f32, y1: f32, x2: f32, y2: f32, radius: f32) -> b
     distance(x, y, x1 + dx * t, y1 + dy * t) <= radius
 }
 
-/// Save the clipboard, copy `text`, send the paste keystroke, restore.
-///
-/// Returns `Ok` with the pre-paste clipboard intact, or an honest sentence
-/// about which step failed. A failed restore is reported, never hidden.
-pub fn insert_text(text: &str) -> Result<(), String> {
+/// Save the clipboard, copy `text`, send the paste keystroke — and leave the
+/// dictation on the clipboard so it can be pasted again anywhere. The
+/// displaced content is returned so the caller can keep it in the visible
+/// clipboard history; nothing is silently lost, nothing is silently restored
+/// over the dictation. An honest sentence names whichever step failed; a
+/// failed keystroke still leaves the dictation on the clipboard for a manual
+/// paste.
+pub fn insert_text(text: &str) -> Result<Option<String>, String> {
     let saved = read_clipboard();
     write_clipboard(text).map_err(|e| format!("Wisper could not copy the dictation: {e}"))?;
     // Give the clipboard a beat to settle before the keystroke lands.
@@ -286,13 +290,7 @@ pub fn insert_text(text: &str) -> Result<(), String> {
         )
     })?;
     std::thread::sleep(Duration::from_millis(120));
-    match saved {
-        Some(previous) => write_clipboard(&previous).map_err(|_| {
-            "Pasted, but the previous clipboard content could not be restored.".to_string()
-        }),
-        None => clear_clipboard()
-            .map_err(|_| "Pasted, but the clipboard could not be cleared afterwards.".to_string()),
-    }
+    Ok(saved)
 }
 
 fn read_clipboard() -> Option<String> {
@@ -301,15 +299,22 @@ fn read_clipboard() -> Option<String> {
         .and_then(|mut clipboard| clipboard.get_text().ok())
 }
 
+/// What is on the clipboard right now, if anything. Best-effort: `None`
+/// when the OS cannot answer, never a guess.
+pub fn peek_clipboard() -> Option<String> {
+    read_clipboard()
+}
+
+/// Copy `text` to the clipboard without sending a keystroke. The History
+/// panel uses this: it holds the focus, so a paste keystroke would land in
+/// Wisper itself instead of the app the user means.
+pub fn copy_text(text: &str) -> Result<(), String> {
+    write_clipboard(text).map_err(|e| format!("Wisper could not copy to the clipboard: {e}"))
+}
+
 fn write_clipboard(text: &str) -> Result<(), String> {
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
-        .map_err(|e| e.to_string())
-}
-
-fn clear_clipboard() -> Result<(), String> {
-    arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.set_text(String::new()))
         .map_err(|e| e.to_string())
 }
 
@@ -356,7 +361,24 @@ pub fn frontmost_app() -> String {
             .map(|s| s.trim().to_string())
             .unwrap_or_default()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // The focused window's owning process, via one PowerShell call.
+        // Best-effort: empty when the OS cannot answer, never a guess.
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -Namespace W -Name U -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);'; $h=[W.U]::GetForegroundWindow(); $p=0; [void][W.U]::GetWindowThreadProcessId($h,[ref]$p); (Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName",
+            ])
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         String::new()
     }
