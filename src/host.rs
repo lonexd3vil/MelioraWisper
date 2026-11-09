@@ -148,6 +148,28 @@ pub fn unhide() {
 #[cfg(not(target_os = "macos"))]
 pub fn unhide() {}
 
+/// Make this process a menu-bar agent: no Dock tile, no Cmd+Tab entry, no app
+/// menu. The bundle declares `LSUIElement`, but a plain `cargo run` binary has
+/// no bundle for the system to read that from, so the policy is also set at
+/// runtime. Must run on the main thread, before the first window opens.
+#[cfg(target_os = "macos")]
+pub fn hide_from_dock() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        // NSApplicationActivationPolicyAccessory: the Dock tile and the app
+        // switcher entry are gone, no menu bar is taken over, windows stay.
+        let changed: bool = msg_send![app, setActivationPolicy: 1isize];
+        if !changed {
+            eprintln!("meliora-wisper: the system kept the regular activation policy");
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hide_from_dock() {}
+
 /// Remove AppKit's shadow around the blurred pill: the card paints its own
 /// radius and rim, and a native shadow adds a second box behind it.
 #[cfg(target_os = "macos")]
