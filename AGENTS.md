@@ -51,8 +51,10 @@ not here. This repo consumes them; it does not reinterpret them.
 - **The pill is a notch, not a panel.** One fixed 300 × 64 transparent window,
   bottom-centre, with a capsule card inside it: 112 × 28 at rest, 248 × 36 on
   hover (dictate · history · settings), 288 × 52 while recording (waveform +
-  ✓/✕). No native edge ever moves on hover. Settings and History are their own
-  window (`src/ui/settings.rs`), never a mode of the pill.
+  ✓/✕). No native edge moves on hover. The frame's margin is click-through —
+  `ignoresMouseEvents` while the pointer is off the card — so a click beside
+  the pill reaches the app behind it. Settings and History are their own window
+  (`src/ui/settings.rs`), never a mode of the pill.
 - **Icons are rasterized, not `svg()`.** The `svg()` element paints nothing on
   this GPUI build; `src/ui/glyph.rs` turns the embedded SVG into a bitmap at
   3× and caches it per (glyph, tint, size).
