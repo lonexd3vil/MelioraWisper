@@ -1,0 +1,90 @@
+//! Insertion: get the polished words into the focused app.
+//!
+//! The Wispr-Flow-shaped answer is the clipboard dance: save what the user
+//! had, copy the dictation, send Cmd/Ctrl+V, restore the original. A failed
+//! restore is reported, never hidden — silently keeping the dictation on the
+//! clipboard pastes it again later in the wrong place.
+//!
+//! Nothing here reads the screen, injects into another process, or types
+//! without a committed final transcript plus an explicit user gesture. The
+//! actual keystroke lives in `host::send_paste`; this module only decides the
+//! text and the order.
+
+/// What the inserter will do, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsertPlan {
+    /// Clipboard dance with the exact text to copy.
+    Paste(String),
+    /// Nothing to insert (empty text, or the user cancelled).
+    Skip,
+}
+
+/// Decide the text: snippet expansion wins over the polished text only when
+/// the raw dictation started with the trigger; otherwise the polished text.
+pub fn plan_insert(raw: &str, polished: &str, snippets: &[(String, String)]) -> InsertPlan {
+    let polished = polished.trim();
+    if polished.is_empty() && raw.trim().is_empty() {
+        return InsertPlan::Skip;
+    }
+    let (expanded, fired) = crate::core::polish::expand_snippet(
+        if polished.is_empty() { raw } else { polished },
+        snippets,
+    );
+    let text = if fired {
+        expanded
+    } else {
+        polished.to_string()
+    };
+    if text.trim().is_empty() {
+        InsertPlan::Skip
+    } else {
+        InsertPlan::Paste(text)
+    }
+}
+
+/// The sentence the pill shows when insertion cannot run.
+pub fn refusal_message(code: &str) -> String {
+    match code {
+        "sign_in_required" => "Sign in to Meliora Desktop to dictate.".to_string(),
+        "entitlement_required" => {
+            "Dictation is a paid extension. Upgrade Meliora Desktop to use Wisper.".to_string()
+        }
+        "build_not_entitled" => {
+            "This Wisper build is not entitled. Reinstall Wisper from its release.".to_string()
+        }
+        "lease_invalid"
+        | "lease_revoked"
+        | "machine_not_bound"
+        | "entitlement_unverified"
+        | "lease_unconfigured" => {
+            format!(
+                "Meliora Desktop refused dictation ({code}). Open Meliora Desktop and try again."
+            )
+        }
+        _ => "Meliora Desktop could not take dictation right now. Try again.".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_text_is_a_skip_not_a_paste() {
+        assert_eq!(plan_insert("", "  ", &[]), InsertPlan::Skip);
+    }
+
+    #[test]
+    fn polished_text_becomes_the_paste() {
+        assert_eq!(
+            plan_insert("hello um world", "Hello, world.", &[]),
+            InsertPlan::Paste("Hello, world.".to_string())
+        );
+    }
+
+    #[test]
+    fn gate_codes_become_sentences() {
+        assert!(refusal_message("entitlement_required").contains("paid"));
+        assert!(refusal_message("sign_in_required").contains("Sign in"));
+    }
+}
