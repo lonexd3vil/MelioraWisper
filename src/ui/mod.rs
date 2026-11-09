@@ -47,11 +47,17 @@ pub const WINDOW_H: f32 = 64.;
 pub const REST: (f32, f32) = (112., 28.);
 pub const HOVER: (f32, f32) = (248., 36.);
 pub const LIVE: (f32, f32) = (288., 52.);
+/// A notice gets three lines: the desktop's refusal sentences are long, and a
+/// notch that truncates them mid-word is not an honest status.
+pub const NOTICE: (f32, f32) = (288., 60.);
 
 /// How far above the display's bottom edge the pill floats. A docked pill is
 /// drawn behind the Dock's own window (the Dock sits at a higher window
 /// level), so the notch has to clear a full Dock plus its magnification.
 pub const CLEARANCE: f32 = 128.;
+
+/// The waveform with no audio behind it: a still arc, tallest in the middle.
+const RESTING: [f32; 9] = [6., 10., 15., 19., 21., 19., 15., 10., 6.];
 
 const INK: u32 = 0xf1f2f7;
 const INK_3: u32 = 0x858994;
@@ -72,6 +78,7 @@ enum Shape {
     Rest,
     Hover,
     Live,
+    Notice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +93,7 @@ impl Feature {
         match self {
             Feature::Dictate => "mic",
             Feature::History => "clock",
-            Feature::Settings => "gear",
+            Feature::Settings => "sliders",
         }
     }
 
@@ -175,7 +182,8 @@ impl WisperApp {
     fn shape(&self) -> Shape {
         match self.core.dictation.phase() {
             TurnPhase::Listening | TurnPhase::Polishing => Shape::Live,
-            _ if self.hovering || self.notice.is_some() => Shape::Hover,
+            _ if self.notice.is_some() => Shape::Notice,
+            _ if self.hovering => Shape::Hover,
             _ => Shape::Rest,
         }
     }
@@ -506,9 +514,6 @@ impl WisperApp {
     }
 
     fn hover_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(notice) = &self.notice {
-            return self.notice_card(notice);
-        }
         let label = match self.hover_icon {
             Some(Feature::Dictate) => format!("Dictate · {}", self.hotkey_label),
             Some(Feature::History) => "History".to_string(),
@@ -537,24 +542,27 @@ impl WisperApp {
             .into_any_element()
     }
 
-    fn notice_card(&self, notice: &Notice) -> AnyElement {
+    fn notice_card(&self) -> AnyElement {
+        let Some(notice) = &self.notice else {
+            return div().into_any_element();
+        };
         div()
             .w_full()
             .h_full()
-            .px(px(12.))
+            .px(px(14.))
+            .py(px(8.))
             .flex()
             .items_center()
-            .gap(px(7.))
+            .gap(px(8.))
             .child(self.glyphs.img(
                 if notice.bad { "x" } else { "check" },
                 if notice.bad { Tint::Red } else { Tint::Mint },
-                11.,
+                12.,
             ))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
                     .text_size(px(11.))
                     .text_color(gpui::rgb(if notice.bad { RED } else { INK }))
                     .child(SharedString::from(notice.text.clone())),
@@ -574,18 +582,24 @@ impl WisperApp {
             .child(self.waveform(polishing))
             .child(div().flex_1())
             .child(self.round_button("check", Tint::Mint, 0x8fe3c62e, true, cx))
-            .child(self.round_button("x", Tint::Ink2, 0xffffff14, false, cx))
+            .child(self.round_button("x", Tint::Ink, 0xffffff26, false, cx))
             .into_any_element()
     }
 
-    /// Nine bars, level-shaped, mint. While polishing the wave settles into a
-    /// flat, dim row: the mic is closed and the pill says so.
+    /// Nine bars, level-shaped, mint. With no meter frames yet — the desktop is
+    /// still opening the mic, or its gate is closed — a resting arc keeps the
+    /// pill reading as a waveform instead of a row of dots, and the first real
+    /// level replaces it. While polishing the wave settles into a flat, dim
+    /// row: the mic is closed and the pill says so.
     fn waveform(&self, polishing: bool) -> AnyElement {
+        let silent = self.rms <= 0.001 && self.levels.iter().all(|level| *level <= 0.001);
         let bars: Vec<AnyElement> = (0..9)
             .map(|index| {
                 let level = self.levels[index % 5].clamp(0.0, 1.0);
                 let height = if polishing {
-                    4.0 + (index % 3) as f32
+                    5.0 + (index % 3) as f32
+                } else if silent {
+                    RESTING[index]
                 } else {
                     3.0 + level * 19.0 * (0.65 + 0.35 * self.rms.clamp(0.0, 1.0))
                 };
@@ -695,11 +709,13 @@ impl Render for WisperApp {
             Shape::Rest => REST,
             Shape::Hover => HOVER,
             Shape::Live => LIVE,
+            Shape::Notice => NOTICE,
         };
         let content: AnyElement = match shape {
             Shape::Rest => self.rest_card(),
             Shape::Hover => self.hover_card(cx),
             Shape::Live => self.live_card(cx),
+            Shape::Notice => self.notice_card(),
         };
         div()
             .id("wisper-pill")
@@ -745,9 +761,11 @@ mod tests {
 
     #[test]
     fn the_window_is_wide_and_tall_enough_for_every_pill() {
-        assert!(LIVE.0 <= WINDOW_W);
-        assert!(LIVE.1 <= WINDOW_H);
-        assert!(REST.0 < HOVER.0 && HOVER.0 < LIVE.0);
+        for (width, height) in [REST, HOVER, LIVE, NOTICE] {
+            assert!(width <= WINDOW_W, "{width} is wider than the frame");
+            assert!(height <= WINDOW_H, "{height} is taller than the frame");
+        }
+        assert!(REST.0 < HOVER.0 && HOVER.0 <= LIVE.0);
     }
 
     #[test]
