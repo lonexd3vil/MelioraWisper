@@ -9,7 +9,7 @@ painted card have to agree. They live in `src/ui/mod.rs` (`REST`, `HOVER`,
 | | Pill | Settings |
 |---|---|---|
 | Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
-| Card | 112 × 28 rest · 248 × 36 hover · 288 × 52 recording · 288 × 60 notice | 560 × 620, radius 18 |
+| Card | 84 × 26 rest · 100 × 32 hover · 168 × 38 recording · 232 × 52 notice | 560 × 620, radius 18 |
 | Placement | bottom centre, 128pt above the display's bottom edge | centred on the primary display |
 | Kind | `PopUp` — a floating panel above normal windows | `Normal`, no titlebar, movable |
 
@@ -54,10 +54,10 @@ field beside the pill lands in that field instead of on the pill.
 
 | State | Size | Contents |
 |---|---|---|
-| Rest | 112 × 28 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
-| Hover | 248 × 36 | mic · clock · sliders buttons, then the hovered option's name (or the hotkey chord when none is hovered) |
-| Recording | 288 × 52 | state dot, nine mint level bars, spacer, ✓ and ✕ |
-| Notice | 288 × 60 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
+| Rest | 84 × 26 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
+| Hover | 100 × 32 | the same mic plus clock and sliders, which unfurl out of it |
+| Recording | 168 × 38 | state dot, nine mint level bars, spacer, ✓ and ✕ |
+| Notice | 232 × 52 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
 Hover is the pointer's own position over the card, read every 50ms. GPUI reports hover only while the window is key, and this non-activating
 panel never is: hover-in arrived, hover-out never did, and the pill stayed open
@@ -136,8 +136,14 @@ for a paste that just landed.
 
 ## 6. Motion
 
-- No spring, no tween: the card changes size on the next frame, which at
-  60Hz feels instant. Hover, selection and press are instant.
+- Shape changes are one 200ms ease-out tween (`ease_out`, cubic) of both the
+  card's size and how far the options are out, driven by
+  `Window::request_animation_frame`. A hover that ends mid-open closes from
+  where it is, never from a stale size.
+- The options unfurl rather than fade: each button's width grows from 0 inside
+  an `overflow_hidden` row, and because the row stays centred the mic does not
+  move while they come out.
+- Selection and press are instant; only shape changes animate.
 - The waveform moves at the desktop's own ~60Hz level cadence while a turn is
   live — that is the only continuous animation in the app.
 - Notices clear themselves after 2.5s.
