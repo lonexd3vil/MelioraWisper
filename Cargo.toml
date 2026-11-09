@@ -44,6 +44,12 @@ tray-icon = "0.26"
 arboard = "3"
 enigo = "0.6"
 
+# Rasterize the embedded glyph set into bitmaps `gpui::img` paints. The
+# `svg()` element paints nothing on this GPUI build, so icons cannot go
+# through it (same workaround as meliora-search).
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = "0.45"
+
 # Case- and accent-insensitive dictionary matching.
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
