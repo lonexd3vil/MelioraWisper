@@ -45,7 +45,8 @@ Press and **hold Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` /
 `alt+space` / `cmd+shift+space`) to dictate; **release to polish + auto-paste**
 into the focused app. **Tap twice** — press, release, press again within 260ms —
 and the mic stays open with the key up, hands-free; ✓ then pastes, ✕ discards.
-A tray click (or the mic option on the hovered pill) starts hands-free too.
+The menu-bar item opens a menu — its Dictate starts hands-free too, like the
+mic option on the hovered pill.
 `Esc` discards, `Enter` retries a paste that failed, `⌘,` opens Settings,
 `⌘H` opens History. Settings and History are **their own window** — the pill
 never becomes a panel.
@@ -69,6 +70,12 @@ declares `LSUIElement` **and** the process sets the accessory activation
 policy at startup, so the raw `cargo run` binary behaves exactly like the
 shipped bundle — background only, with the tray icon and the pill as its only
 surfaces.
+
+That icon's menu is drawn by the app, not by AppKit: **Dictate**, **History**,
+**Settings…**, **Clear history**, **Quit**. An attached `NSMenu` is not usable
+here — macOS 27 reports the status item with a zero-height frame, so the menu is
+presented above the top of the screen, invisible, and a click looks like it did
+nothing. The popover is placed from the rect the click itself carries.
 
 ## How dictation flows
 
