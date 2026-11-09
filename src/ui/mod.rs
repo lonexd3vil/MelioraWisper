@@ -72,6 +72,8 @@ pub struct WisperApp {
     interim: String,
     polished: String,
     pasted: bool,
+    fallback: bool,
+    history_offset: usize,
     last_app: String,
     levels: [f32; 5],
     rms: f32,
@@ -106,6 +108,8 @@ impl WisperApp {
             interim: String::new(),
             polished: String::new(),
             pasted: false,
+            fallback: false,
+            history_offset: 0,
             last_app: String::new(),
             levels: [0.0; 5],
             rms: 0.0,
@@ -202,9 +206,28 @@ impl WisperApp {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // The tray menu owns the same verbs; the keyboard is the fast path.
+        if event.keystroke.modifiers.platform {
+            match event.keystroke.key.as_str() {
+                "," => self.open_settings_public(cx),
+                "h" => self.open_history_public(cx),
+                "q" => (self.sink)(UiEvent::Shell(crate::core::ShellEvent::Quit)),
+                _ => {}
+            }
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => self.cancel_turn(cx),
             "enter" => self.paste_current(cx),
+            "up" if self.view == View::History => {
+                self.history_offset = self.history_offset.saturating_sub(1);
+                cx.notify();
+            }
+            "down" if self.view == View::History => {
+                let max = self.history.len().saturating_sub(1);
+                self.history_offset = (self.history_offset + 1).min(max);
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -259,11 +282,17 @@ impl WisperApp {
             UiEvent::Dictation(DictationEvent::Polishing { raw }) => {
                 self.interim = raw;
             }
-            UiEvent::Dictation(DictationEvent::Ready { raw, polished, app }) => {
+            UiEvent::Dictation(DictationEvent::Ready {
+                raw,
+                polished,
+                app,
+                fallback,
+            }) => {
                 self.interim = raw;
                 self.polished = polished;
                 self.last_app = app;
                 self.pasted = false;
+                self.fallback = fallback;
                 // The release was the gesture: the polished text goes into
                 // the focused app on its own. Enter only retries a paste
                 // that failed.
@@ -274,7 +303,14 @@ impl WisperApp {
                 self.polished = text;
                 self.last_app.clear();
                 self.view = View::Pill;
-                self.toast = Some(("Pasted ✓".to_string(), std::time::Instant::now()));
+                // A fallback insert is still the user's own words — but the
+                // pill must not claim the Brain cleaned them.
+                let mark = if self.fallback {
+                    "Pasted (basic cleanup — Brain unreachable)"
+                } else {
+                    "Pasted ✓"
+                };
+                self.toast = Some((mark.to_string(), std::time::Instant::now()));
             }
             UiEvent::Dictation(DictationEvent::Cancelled) => {
                 self.view = View::Pill;
@@ -282,6 +318,9 @@ impl WisperApp {
             UiEvent::Dictation(DictationEvent::Failed { message }) => {
                 self.status = message;
                 self.status_bad = true;
+                // A failed paste may be retried with Enter; a failed start
+                // or polish leaves nothing staged, so Enter stays a no-op.
+                self.pasted = false;
             }
             UiEvent::Phase(phase) => {
                 self.phase = phase;
@@ -340,7 +379,13 @@ impl Render for WisperApp {
                 panel = panel.child(div().text_size(px(13.)).text_color(gpui::rgb(INK)).child(
                     SharedString::from(format!("History — {} pastes", self.history.len())),
                 ));
-                for row in self.history.iter().take(8) {
+                // Eight rows fit the 392pt panel; ↑/↓ pages the rest.
+                // Nothing is reachable only by scrolling without a key.
+                let shown = self
+                    .history_offset
+                    .min(self.history.len().saturating_sub(1));
+                self.history_offset = shown;
+                for row in self.history.iter().skip(shown).take(8) {
                     panel =
                         panel.child(div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(
                             SharedString::from(format!("{} · {} — {}", row.at, row.app, row.text)),
