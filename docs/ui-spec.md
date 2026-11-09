@@ -51,7 +51,7 @@ selection a white wash (20/255), never an outline.
 |---|---|
 | Pill | field + mic dot + footer, nothing else |
 | Transcript | interim line live; polished result auto-pastes on arrival and the pill hides — Enter only retries a failed paste; a fallback insert toasts “basic cleanup” instead of ✓ |
-| History | last 200 pastes, newest first, each with app + time; Clear button |
+| History | last 200 pastes, newest first, each with app + time; clipboard rows with `1`–`5` to copy again; Clear empties both |
 | Settings | hotkey editor, auto-polish switch, per-app style rows, dictionary count |
 | Closed | the desktop's own `reason`/`error` sentence, never a spinner |
 
@@ -68,7 +68,8 @@ selection a white wash (20/255), never an outline.
 | `⌘,` | open Settings (same as the tray item) |
 | `⌘H` | open History (same as the tray item) |
 | `⌘Q` | quit (same as the tray item) |
-| `↑` / `↓` in History | page the list; eight rows fit the panel |
+| `↑` / `↓` in History | page the dictations; eight rows fit the panel |
+| `1`–`5` in History | copy a clipboard row again (copy-only: the panel holds the focus) |
 | `⌘H` | open History |
 
 Clicking the pill returns focus to it; losing focus hides the pill unless
