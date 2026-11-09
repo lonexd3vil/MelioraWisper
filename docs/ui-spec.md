@@ -1,90 +1,116 @@
 # MelioraWisper — UI spec (GPUI)
 
-The reference for the surface as built. The numbers are load-bearing: the
-native window and the painted card have to agree. They live in
-`src/ui/mod.rs` (`WIDTH`, `PILL_HEIGHT`, `PANEL_HEIGHT`, `TOTAL_HEIGHT`,
-`GAP`, `RADIUS`).
+The surface as built. The numbers are load-bearing: the native window and the
+painted card have to agree. They live in `src/ui/mod.rs` (`WINDOW_W`,
+`WINDOW_H`, `REST`, `HOVER`, `LIVE`) and `src/ui/settings.rs` (`WIDTH`,
+`HEIGHT`).
 
-## 1. The two shapes
+## 1. Two windows, never one
 
-| | Pill | Panel |
+| | Pill | Settings |
 |---|---|---|
-| Window size | 440 × 96 pt | 440 × 498 pt (pill + seam + 392 panel) |
-| Radius | 48 (a capsule) | 48 (shared) |
-| Contents | interim line + mic dot + level bars + footer | transcript / polish result / history / settings |
-| Placement | centred horizontally on the primary display, top at 14% of its height | same top-left; grows downward |
+| Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
+| Card | 112 × 28 rest · 248 × 36 hover · 288 × 52 recording | 560 × 620, radius 18 |
+| Placement | bottom centre, 18pt above the display's bottom edge | centred on the primary display |
+| Kind | `Normal`, no titlebar, movable, not resizable | `Normal`, no titlebar, movable |
 
-One width in both states. The top edge is placed once at launch; expanding
-does not move it. Settings and History share the panel window — never a
-second window that could get lost behind the focused app.
+The pill never grows into a panel. Settings and History are a second window
+(`src/ui/settings.rs`) that closes on its own; the pill is unchanged while it
+is open. The pill's window never resizes: the card grows and shrinks inside a
+fixed transparent frame, bottom-centred, so no native edge moves on hover and
+the notch cannot drift or jitter.
 
-The window itself is blurred. The native content view is rounded to 48pt so
-GPUI's blur is clipped to the card edge rather than showing a square corner.
-The pill and the panel are painted as two rounded rects separated by a 10pt
-seam, so the seam shows blurred desktop and the drawn radius is the window's
-visible edge. No painted drop shadow; hover is a white wash (10/255),
-selection a white wash (20/255), never an outline.
+The transparent frame means the card draws its own capsule (`rounded_full`)
+and rim; there is no window blur to clip, so no native corner masking is
+needed. Because the frame is larger than the rest card, a 300 × 64 region at
+the bottom centre of the screen is click-opaque even where it is empty — the
+cost of never moving a native edge, and the reason the frame is kept small.
 
 ## 2. Material and ink
 
-- One card tint, painted on both shapes with the same two-stop vertical
-  gradient: `#050508` at 94% to `#1c1c23` at 95%, over GPUI's native blurred
-  window. The 1pt hairline rim (`rgba(255,255,255,0.075)`) is the edge.
-- Ink `#f1f2f7`, ink-2 `#b7bac4`, ink-3 `#858994`. Mint `#8fe3c6` is the live
-  state (listening dot, level bars); amber is a notice, red is a refusal.
-- Font: SF Pro Text on macOS, Segoe UI on Windows — system only, no bundled
-  font. Interim 20pt, footer 10.5pt, keycaps 9.5pt.
+- Card: near-black vertical gradient, `#08080b` at 95% → `#16161d` at 96%,
+  with a 1pt rim `rgba(255,255,255,0.08)`. Settings uses a slightly lighter
+  pair so the larger surface does not read as a hole.
+- Ink `#f1f2f7`, ink-2 `#b7bac4`, ink-3 `#858994`. Mint `#8fe3c6` is live
+  state (waveform, ✓, mic presence); red `#ff9a9a` is a refusal or a failure.
+- Hover is a white wash (0x1c alpha), never an outline. Press is the same wash
+  at 0x2a.
+- Font: SF Pro Text on macOS, Segoe UI on Windows — system only. Pill text
+  10.5–11pt, settings labels 12.5pt, settings detail 11pt.
+- Icons are embedded SVGs rasterized at 3× (`src/ui/glyph.rs`), because GPUI's
+  `svg()` element paints nothing on this build.
 
-## 3. The pill
+## 3. The pill, state by state
 
-- At rest: one row, 24pt inset, interim line left, 14pt mint dot right while
-  listening (grey while idle), five level bars under the line at ~62 Hz.
-- Footer: phase + status left (`listen · Ready — hold hotkey and speak`),
-  hotkey label right, detail line under (`Registered system-wide` or the
-  desktop's refusal sentence verbatim).
-- While listening the dot is mint and the bars move; in `think`/`respond`
-  the bars settle to 0 — audio is not the thing to react to then.
+| State | Size | Contents |
+|---|---|---|
+| Rest | 112 × 28 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
+| Hover | 248 × 36 | mic · clock · gear buttons, then the hovered option's name (or the hotkey chord when none is hovered) |
+| Recording | 288 × 52 | state dot, nine mint level bars, spacer, ✓ and ✕ |
+| Notice | 248 × 36 | one line: ✓ in mint / ✕ in red, then the sentence, truncated |
 
-## 4. States
+Hover is tracked on the whole 300 × 64 frame, not on the card, so growing the
+card under the cursor cannot make it flicker. Hovering an option tints it and
+names it; clicking it does the thing:
 
-| State | Panel |
+- **mic** — start hands-free recording (or finish a live turn).
+- **clock** — open Settings on the History tab.
+- **gear** — open Settings on the General tab.
+
+The waveform is nine bars built from the desktop's own `voiceLevel` bands and
+`rms` (no audio reaches this app). The dot left of the bars is mint while the
+desktop reports speech or while the turn is hands-free, grey otherwise. While
+polishing the bars settle to a flat dim row: the mic is closed and the pill
+says so.
+
+## 4. Gestures
+
+| Gesture | Result |
 |---|---|
-| Pill | field + mic dot + footer, nothing else |
-| Transcript | interim line live; polished result auto-pastes on arrival and the pill hides — Enter only retries a failed paste; a fallback insert toasts “basic cleanup” instead of ✓ |
-| History | last 200 pastes, newest first, each with app + time; clipboard rows with `1`–`5` to copy again; Clear empties both |
-| Settings | hotkey editor, auto-polish switch, per-app style rows, dictionary count |
-| Closed | the desktop's own `reason`/`error` sentence, never a spinner |
+| hold hotkey, release | hold-to-talk: stop, polish, paste into the focused app |
+| press, release, press again within 260ms | hands-free: the key is up, the mic stays open |
+| press while hands-free | stop, polish, paste |
+| ✓ | stop a live turn (the final pastes when it lands) or paste a staged one |
+| ✕ | discard: stop the mic and paste nothing |
+| tray → Dictate | same as the mic button: start hands-free, or finish |
+| tray → History / Settings | open the settings window on that tab |
+| Esc | discard |
+| Enter | retry a paste that failed |
+| ⌘, / ⌘H / ⌘Q | settings · history · quit |
 
-## 5. Keyboard
+The release waits 260ms before it stops the mic so the second press of a
+double tap can claim the turn instead of losing the first words. A stop whose
+transcript never arrives times out after 8s with "The desktop never sent a
+transcript — try again" rather than recording forever.
 
-| Key | Action |
-|---|---|
-| hold hotkey | start dictation (desktop `startVoice`) |
-| release hotkey | stop, polish, stage the paste |
-| Enter / Insert | paste the staged text now |
-| Esc | cancel the turn (stops the mic, pastes nothing) |
-| hold hotkey | start dictation (desktop `startVoice`) |
-| release hotkey | stop the mic; the polished text auto-pastes |
-| `⌘,` | open Settings (same as the tray item) |
-| `⌘H` | open History (same as the tray item) |
-| `⌘Q` | quit (same as the tray item) |
-| `↑` / `↓` in History | page the dictations; eight rows fit the panel |
-| `1`–`5` in History | copy a clipboard row again (copy-only: the panel holds the focus) |
-| `⌘H` | open History |
+## 5. Settings window
 
-Clicking the pill returns focus to it; losing focus hides the pill unless
-`MELIORA_WISPR_PIN=1`. The panel never resizes per keystroke and never
-bounces.
+Two tabs.
+
+- **General** — the shortcut chord and whether the OS registered it, what ✓/✕
+  do while recording, how insertion works, the desktop's state sentence, and
+  Clear history. Footer: the live status, and "Everything stays on this Mac".
+- **History** — the dictation history (newest first, time · app — text, eight
+  rows) and the clipboard history (five rows, each with Copy). Clear all
+  empties both.
+
+`⌘1` / `⌘2` switch tabs, `⌘W` / Esc close the window, `⌘Q` quits. The History
+tab re-reads both files on every render, so it can never show a stale count
+for a paste that just landed.
 
 ## 6. Motion
 
-- Panel entrance: opacity 0 → 1 over 180ms (`ease_out_quint`).
-- Native window eases between its two heights in 12 steps over 180ms.
-- Selection and hover are instant. No spring, no per-keystroke resize.
+- No spring, no tween: the card changes size on the next frame, which at
+  60Hz feels instant. Hover, selection and press are instant.
+- The waveform moves at the desktop's own ~60Hz level cadence while a turn is
+  live — that is the only continuous animation in the app.
+- Notices clear themselves after 2.5s.
 
 ## 7. Data boundary
 
 `src/core` produces `UiEvent` values over an `EventSink`: session state,
 level frames, interim/final turns, shell verbs. The view never calls the
-desktop directly. History rows carry text already pasted; the token never
-reaches the view.
+desktop directly and never sees the token. Insertion runs in the view because
+the keystroke belongs to the focused app, and it first re-activates the app
+the turn started in — a click on ✓ moves focus to the pill, and a paste
+follows focus.
