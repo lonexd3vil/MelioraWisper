@@ -27,8 +27,13 @@ fn receiver(events: EventSink) {
             .spawn(move || {
                 let receiver = GlobalHotKeyEvent::receiver();
                 while let Ok(event) = receiver.recv() {
-                    if event.state == HotKeyState::Pressed {
-                        events(UiEvent::Shell(ShellEvent::Toggle));
+                    // Hold-to-talk, like the product this mimics: pressing
+                    // opens the mic, releasing closes it. A click on the tray
+                    // item only summons; there is no release, so the turn
+                    // ends on silence, Enter or Esc instead.
+                    match event.state {
+                        HotKeyState::Pressed => events(UiEvent::Shell(ShellEvent::Summon)),
+                        HotKeyState::Released => events(UiEvent::Shell(ShellEvent::Release)),
                     }
                 }
             })
@@ -275,7 +280,11 @@ pub fn insert_text(text: &str) -> Result<(), String> {
     write_clipboard(text).map_err(|e| format!("Wisper could not copy the dictation: {e}"))?;
     // Give the clipboard a beat to settle before the keystroke lands.
     std::thread::sleep(Duration::from_millis(60));
-    send_paste()?;
+    send_paste().map_err(|error| {
+        format!(
+            "Wisper could not send the paste keystroke ({error}) — the dictation is on your clipboard; paste it by hand."
+        )
+    })?;
     std::thread::sleep(Duration::from_millis(120));
     match saved {
         Some(previous) => write_clipboard(&previous).map_err(|_| {
