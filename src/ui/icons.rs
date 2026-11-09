@@ -1,34 +1,135 @@
-//! Embedded SVG glyphs: mic, check, history, gear.
+//! Embedded SVG glyphs, tinted at draw time.
 //!
-//! No remote assets. Icons are checked in as bytes and drawn by GPUI's SVG
-//! renderer; the system font covers everything else.
+//! No remote assets. GPUI's `svg()` element paints nothing on this build, so
+//! the glyphs are rasterized by `src/ui/glyph.rs` into bitmaps `gpui::img`
+//! paints. The AssetSource impl stays so `with_assets` has a source at all,
+//! and so the same bytes serve both paths.
 
 use std::borrow::Cow;
+
+pub const NAMES: &[&str] = &["mic", "check", "x", "clock", "gear"];
+
+/// The tint a glyph is drawn in. One enum, one hex table: a glyph is never a
+/// different colour in two places by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tint {
+    Ink,
+    Ink2,
+    Ink3,
+    Mint,
+    Red,
+}
+
+impl Tint {
+    pub fn hex(self) -> &'static str {
+        match self {
+            Tint::Ink => "f1f2f7",
+            Tint::Ink2 => "b7bac4",
+            Tint::Ink3 => "858994",
+            Tint::Mint => "8fe3c6",
+            Tint::Red => "ff9a9a",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tint::Ink => "ink",
+            Tint::Ink2 => "ink2",
+            Tint::Ink3 => "ink3",
+            Tint::Mint => "mint",
+            Tint::Red => "red",
+        }
+    }
+}
+
+/// The SVG source for one glyph at one tint. `None` for a name that is not in
+/// the set — an unknown glyph draws nothing rather than a wrong picture.
+pub fn source(name: &str, tint: Tint) -> Option<String> {
+    let ink = tint.hex();
+    let body = match name {
+        "mic" => format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.6" width="6" height="11" rx="3"/><path d="M5.6 11.4a6.4 6.4 0 0 0 12.8 0"/><path d="M12 17.8v3.4"/></svg>"##
+        ),
+        "check" => format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5.5 12.5 4.5 4.5 8.5-9.5"/></svg>"##
+        ),
+        "x" => format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></svg>"##
+        ),
+        "clock" => format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3 1.9"/></svg>"##
+        ),
+        "gear" => format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>"##
+        ),
+        _ => return None,
+    };
+    Some(body)
+}
+
+/// Cache and asset path for one glyph at one tint.
+pub fn path(name: &str, tint: Tint) -> String {
+    format!("icons/{name}__{}.svg", tint.key())
+}
 
 #[derive(Clone)]
 pub struct Icons;
 
 impl gpui::AssetSource for Icons {
+    /// `icons/<name>.svg` serves the ink tint; the tinted paths the raster
+    /// path asks for resolve to the same generator.
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        let bytes: Option<&'static [u8]> = match path {
-            "icons/mic.svg" => Some(MIC),
-            "icons/check.svg" => Some(CHECK),
-            "icons/history.svg" => Some(HISTORY),
-            "icons/gear.svg" => Some(GEAR),
-            _ => None,
-        };
-        Ok(bytes.map(Cow::Borrowed))
+        let name = path
+            .strip_prefix("icons/")
+            .and_then(|rest| rest.strip_suffix(".svg"))
+            .unwrap_or(path)
+            .split("__")
+            .next()
+            .unwrap_or("");
+        Ok(source(name, Tint::Ink).map(|body| Cow::Owned(body.into_bytes())))
     }
 
     fn list(&self, _path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
-        Ok(vec![])
+        Ok(NAMES.iter().map(|name| path_for(name)).collect())
     }
 }
 
-const MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect x="12" y="3" width="8" height="14" rx="4" fill="#8fe3c6"/><rect x="9" y="12" width="14" height="8" rx="4" fill="none" stroke="#8fe3c6" stroke-width="2"/><line x1="16" y1="22" x2="16" y2="27" stroke="#8fe3c6" stroke-width="2"/><line x1="11" y1="27" x2="21" y2="27" stroke="#8fe3c6" stroke-width="2"/></svg>"##;
+fn path_for(name: &str) -> gpui::SharedString {
+    gpui::SharedString::from(format!("icons/{name}.svg"))
+}
 
-const CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><polyline points="7,17 14,24 25,9" fill="none" stroke="#8fe3c6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-const HISTORY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#b7bac4" stroke-width="2"/><polyline points="16,10 16,16 21,19" fill="none" stroke="#b7bac4" stroke-width="2" stroke-linecap="round"/></svg>"##;
+    #[test]
+    fn a_glyph_carries_its_tint() {
+        let mint = source("mic", Tint::Mint).unwrap();
+        assert!(mint.contains("8fe3c6"));
+        let red = source("x", Tint::Red).unwrap();
+        assert!(red.contains("ff9a9a"));
+    }
 
-const GEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="5" fill="none" stroke="#b7bac4" stroke-width="2"/><circle cx="16" cy="16" r="10" fill="none" stroke="#b7bac4" stroke-width="2" stroke-dasharray="4 3"/></svg>"##;
+    #[test]
+    fn every_name_has_every_tint() {
+        for name in NAMES {
+            for tint in [Tint::Ink, Tint::Ink2, Tint::Ink3, Tint::Mint, Tint::Red] {
+                assert!(
+                    source(name, tint).is_some(),
+                    "{name} is missing a {} glyph",
+                    tint.key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_glyph_is_none_not_a_wrong_picture() {
+        assert!(source("sparkles", Tint::Ink).is_none());
+    }
+
+    #[test]
+    fn the_asset_path_names_the_tint() {
+        assert_eq!(path("check", Tint::Mint), "icons/check__mint.svg");
+    }
+}
