@@ -20,6 +20,7 @@ use gpui::{
     IntoElement, KeyDownEvent, Render, SharedString, Styled, Window,
 };
 
+use crate::core::clipboard::{preview as clip_preview, ClipboardHistory};
 use crate::core::dictation::{history_text, DictationHandle, DictationManager, TurnPhase};
 use crate::core::history::History;
 use crate::core::{DictationEvent, EventSink, LevelFrame, SessionState, UiEvent};
@@ -74,6 +75,7 @@ pub struct WisperApp {
     pasted: bool,
     fallback: bool,
     history_offset: usize,
+    clip_rows: Vec<String>,
     last_app: String,
     levels: [f32; 5],
     rms: f32,
@@ -94,6 +96,7 @@ impl WisperApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let history = History::new(&core.store).rows;
+        let clip_rows = ClipboardHistory::new(&core.store).rows().to_vec();
         // The two sizes are one rule: pill + seam + panel. Fail here, not on screen.
         debug_assert!((PILL_HEIGHT + GAP + PANEL_HEIGHT - TOTAL_HEIGHT).abs() < 0.01);
         Self {
@@ -110,6 +113,7 @@ impl WisperApp {
             pasted: false,
             fallback: false,
             history_offset: 0,
+            clip_rows,
             last_app: String::new(),
             levels: [0.0; 5],
             rms: 0.0,
@@ -153,7 +157,7 @@ impl WisperApp {
     }
 
     pub fn open_history_public(&mut self, cx: &mut Context<Self>) {
-        self.history = History::new(&self.core.store).rows;
+        self.reload_lists();
         self.view = View::History;
         cx.notify();
     }
@@ -162,8 +166,20 @@ impl WisperApp {
         let mut history = History::new(&self.core.store);
         history.clear();
         self.history = history.rows;
+        let mut clips = ClipboardHistory::new(&self.core.store);
+        clips.clear();
+        self.clip_rows.clear();
+        self.history_offset = 0;
         self.toast = Some(("History cleared".to_string(), std::time::Instant::now()));
         cx.notify();
+    }
+
+    fn reload_lists(&mut self) {
+        self.history = History::new(&self.core.store).rows;
+        self.clip_rows = ClipboardHistory::new(&self.core.store).rows().to_vec();
+        self.history_offset = self
+            .history_offset
+            .min(self.history.len().saturating_sub(1));
     }
 
     /// Paste the staged polish into the focused app, on a worker thread so
@@ -189,12 +205,37 @@ impl WisperApp {
         let store = self.core.store.clone();
         let sink = self.sink.clone();
         std::thread::spawn(move || match crate::host::insert_text(&text) {
-            Ok(()) => {
+            Ok(displaced) => {
                 let mut history = History::new(&store);
                 history.push(history_text(&interim, &text), app);
+                ClipboardHistory::record(&store, displaced, &text);
                 sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
             }
             Err(message) => sink(UiEvent::Dictation(DictationEvent::Failed { message })),
+        });
+        cx.notify();
+    }
+
+    /// Copy a clipboard-history row again (History panel, keys `1`–`5`).
+    /// Copy-only, on purpose: the panel holds the focus, so a keystroke
+    /// would land in Wisper itself. The row goes on the clipboard and the
+    /// user pastes it where they like. This is not a dictation: it never
+    /// touches the turn machine or the dictation history.
+    fn recopy_clipboard(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(text) = self.clip_rows.get(index).cloned() else {
+            return;
+        };
+        let store = self.core.store.clone();
+        let sink = self.sink.clone();
+        std::thread::spawn(move || {
+            let displaced = crate::host::peek_clipboard();
+            match crate::host::copy_text(&text) {
+                Ok(()) => {
+                    ClipboardHistory::record(&store, displaced, &text);
+                    sink(UiEvent::Dictation(DictationEvent::Copied { text }));
+                }
+                Err(message) => sink(UiEvent::Dictation(DictationEvent::Failed { message })),
+            }
         });
         cx.notify();
     }
@@ -227,6 +268,10 @@ impl WisperApp {
                 let max = self.history.len().saturating_sub(1);
                 self.history_offset = (self.history_offset + 1).min(max);
                 cx.notify();
+            }
+            key if self.view == View::History && ("1"..="5").contains(&key) => {
+                let index: usize = key.parse().unwrap_or(1);
+                self.recopy_clipboard(index - 1, cx);
             }
             _ => {}
         }
@@ -299,9 +344,17 @@ impl WisperApp {
                 self.paste_current(cx);
                 return;
             }
+            UiEvent::Dictation(DictationEvent::Copied { text }) => {
+                self.reload_lists();
+                self.toast = Some((
+                    format!("Copied “{}” — paste it where you like", clip_preview(&text)),
+                    std::time::Instant::now(),
+                ));
+            }
             UiEvent::Dictation(DictationEvent::Pasted { text }) => {
                 self.polished = text;
                 self.last_app.clear();
+                self.reload_lists();
                 self.view = View::Pill;
                 // A fallback insert is still the user's own words — but the
                 // pill must not claim the Brain cleaned them.
@@ -329,7 +382,7 @@ impl WisperApp {
                 self.view = View::Settings;
             }
             UiEvent::Shell(crate::core::ShellEvent::ShowHistory) => {
-                self.history = History::new(&self.core.store).rows;
+                self.reload_lists();
                 self.view = View::History;
             }
             UiEvent::Shell(crate::core::ShellEvent::ClearHistory) => {
@@ -390,6 +443,19 @@ impl Render for WisperApp {
                         panel.child(div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(
                             SharedString::from(format!("{} · {} — {}", row.at, row.app, row.text)),
                         ));
+                }
+                if !self.clip_rows.is_empty() {
+                    panel =
+                        panel.child(div().text_size(px(11.)).text_color(gpui::rgb(INK_3)).child(
+                            SharedString::from("Clipboard — press 1–5 to copy again".to_string()),
+                        ));
+                    for (index, row) in self.clip_rows.iter().take(5).enumerate() {
+                        panel = panel.child(
+                            div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(
+                                SharedString::from(format!("{}  {}", index + 1, clip_preview(row))),
+                            ),
+                        );
+                    }
                 }
             }
             View::Settings => {
