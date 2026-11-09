@@ -27,7 +27,6 @@ pub enum UiEvent {
     Session(SessionState),
     Levels(LevelFrame),
     Interim(String),
-    Phase(String),
     Dictation(DictationEvent),
     Shell(ShellEvent),
 }
@@ -47,7 +46,6 @@ pub enum SessionState {
 pub struct LevelFrame {
     pub rms: f32,
     pub bands: [f32; 5],
-    pub phase: String,
     pub is_speaking: bool,
 }
 
@@ -55,6 +53,12 @@ pub struct LevelFrame {
 #[derive(Debug, Clone)]
 pub enum DictationEvent {
     Listening,
+    /// The turn switched between hold-to-talk and hands-free (a double
+    /// press). The pill shows the locked state so nobody has to guess
+    /// whether the mic is still open after the key came back up.
+    HandsFree {
+        on: bool,
+    },
     Polishing {
         raw: String,
     },
@@ -80,11 +84,16 @@ pub enum DictationEvent {
     },
 }
 
-/// Verbs from the menu bar / tray.
+/// Verbs from the menu bar / tray and the global hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellEvent {
-    Summon,
+    /// Hotkey pressed: hold to talk.
+    Press,
+    /// Hotkey released: stop, unless a second press upgraded the turn.
     Release,
+    /// Tray "Dictate" or a click on the mic: start hands-free, or finish a
+    /// live turn. No key is held, so this single verb must mean both.
+    Toggle,
     ShowSettings,
     ShowHistory,
     ClearHistory,
