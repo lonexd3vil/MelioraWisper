@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-pub const NAMES: &[&str] = &["mic", "check", "x", "clock", "gear"];
+pub const NAMES: &[&str] = &["mic", "check", "x", "clock", "sliders"];
 
 /// The tint a glyph is drawn in. One enum, one hex table: a glyph is never a
 /// different colour in two places by accident.
@@ -59,8 +59,10 @@ pub fn source(name: &str, tint: Tint) -> Option<String> {
         "clock" => format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3 1.9"/></svg>"##
         ),
-        "gear" => format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>"##
+        // Sliders, not a gear: a toothed ring turns into a sunburst at 15pt,
+        // while two rails with knobs read as settings at any size.
+        "sliders" => format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 8.4h17.2M3.4 15.6h17.2"/><circle cx="9.4" cy="8.4" r="2.4"/><circle cx="14.6" cy="15.6" r="2.4"/></svg>"##
         ),
         _ => return None,
     };
