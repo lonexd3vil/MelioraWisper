@@ -13,6 +13,7 @@ use crate::core::bridge::Bridge;
 use crate::core::dictionary::Dictionary;
 use crate::core::inserter::{plan_insert, refusal_message, InsertPlan};
 use crate::core::polish::{apply_dictionary, dictionary_hint, polish_system};
+use crate::core::snippets::Snippets;
 use crate::core::{DictationEvent, EventSink, UiEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -148,9 +149,14 @@ impl Worker {
                     || error.code() == "sign_in_required"
                     || error.code() == "build_not_entitled"
                 {
-                    (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                        message: refusal_message(error.code()),
-                    }));
+                    // A superseded turn stays silent even here: the user
+                    // already cancelled, and a refusal for a dead turn is
+                    // a lie about the live one.
+                    if self.manager.is_current(generation) {
+                        (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                            message: refusal_message(error.code()),
+                        }));
+                    }
                     return;
                 }
                 // Polish is best-effort: the deterministic text still inserts.
@@ -159,7 +165,15 @@ impl Worker {
             }
         };
 
-        match plan_insert(&raw, &polished, &[]) {
+        // The user may have cancelled — or started a newer turn — while the
+        // Brain worked. A superseded turn never inserts, not even its
+        // fallback text.
+        if !self.manager.is_current(generation) {
+            return;
+        }
+
+        let snippets = Snippets::load(&self.store).pairs();
+        match plan_insert(&raw, &polished, &snippets) {
             InsertPlan::Paste(text) => {
                 self.manager.mark_done(generation);
                 (self.sink)(UiEvent::Dictation(DictationEvent::Ready {
@@ -226,5 +240,30 @@ mod tests {
             "Hello, world."
         );
         assert_eq!(history_text("hello", "  "), "hello");
+    }
+
+    fn test_manager() -> DictationManager {
+        // These paths never touch the disk; the directories only fill the struct.
+        let dir = std::env::temp_dir().join("meliora-wisper-test");
+        DictationManager::new(dir.clone(), dir, Arc::new(|_| {}))
+    }
+
+    #[test]
+    fn only_the_latest_turn_is_current() {
+        let manager = test_manager();
+        let first = manager.next_generation();
+        let second = manager.next_generation();
+        assert!(!manager.is_current(first));
+        assert!(manager.is_current(second));
+    }
+
+    #[test]
+    fn done_lands_only_on_the_current_turn() {
+        let manager = test_manager();
+        let first = manager.next_generation();
+        *manager.phase.lock().unwrap() = TurnPhase::Polishing;
+        let _second = manager.next_generation();
+        manager.mark_done(first);
+        assert_eq!(manager.phase(), TurnPhase::Polishing);
     }
 }
