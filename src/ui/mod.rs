@@ -1,63 +1,107 @@
-//! Wisper, drawn by the GPU.
+//! MelioraWisper's pill, drawn by the GPU.
 //!
-//! One blurred card in two sizes: a 440×96 pill at rest, a 440×498 panel for
-//! transcript / history / settings. The pill and the panel are two rounded
-//! rects separated by a 10pt seam so the seam shows blurred desktop, never a
-//! second surface. Selection and hover are instant; the panel fades in over
-//! 180ms and the native window eases between its two heights.
+//! The pill is a notch, not a panel. At rest it is a 112 × 28 capsule with one
+//! mic glyph — the size of a menu-bar notch. Hovering anywhere in its window
+//! opens it to 248 × 36 and reveals the three options (dictate, history,
+//! settings), and hovering an option names it. Dictating opens it to
+//! 288 × 52 with a live waveform and two round buttons: ✓ commits (paste into
+//! the focused field, keep the text on the clipboard), ✕ discards.
+//!
+//! The native window is one fixed 300 × 64 transparent frame and the card
+//! grows inside it, bottom-centred. Nothing resizes a native edge on hover, so
+//! the pill cannot jitter or drift. Settings and History live in their own
+//! window (`src/ui/settings.rs`); the pill never becomes a panel.
 //!
 //! The view never calls the desktop and never sees its token. Insertion runs
 //! here because the keystroke belongs to the focused app, but only for a
-//! committed final plus an explicit key press — interim text is display only.
+//! committed final plus an explicit gesture — interim text is display only.
 
+pub mod glyph;
 pub mod icons;
+pub mod settings;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    div, linear_color_stop, linear_gradient, px, rgba, AnyWindowHandle, Context, FocusHandle,
-    IntoElement, KeyDownEvent, Render, SharedString, Styled, Window,
+    div, linear_color_stop, linear_gradient, point, px, rgba, size, AnyElement, AnyWindowHandle,
+    Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString, Styled, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 
-use crate::core::clipboard::{preview as clip_preview, ClipboardHistory};
-use crate::core::dictation::{history_text, DictationHandle, DictationManager, TurnPhase};
+use crate::core::clipboard::ClipboardHistory;
+use crate::core::dictation::{history_text, DictationManager, TurnPhase};
 use crate::core::history::History;
 use crate::core::{DictationEvent, EventSink, LevelFrame, SessionState, UiEvent};
+use crate::ui::glyph::Glyphs;
+use crate::ui::icons::Tint;
+use crate::ui::settings::{SettingsApp, Tab};
 
-pub const WIDTH: f32 = 440.;
-pub const PILL_HEIGHT: f32 = 96.;
-pub const PANEL_HEIGHT: f32 = 392.;
-pub const TOTAL_HEIGHT: f32 = 498.;
-pub const GAP: f32 = 10.;
-pub const RADIUS: f32 = 48.;
+/// The native window: the widest pill plus a hair of margin. The card shrinks
+/// inside it, bottom-centred, so no native edge ever moves on hover.
+pub const WINDOW_W: f32 = 300.;
+pub const WINDOW_H: f32 = 64.;
+
+/// At rest: a notch. Hover: the options. Live: waveform plus ✓ and ✕.
+pub const REST: (f32, f32) = (112., 28.);
+pub const HOVER: (f32, f32) = (248., 36.);
+pub const LIVE: (f32, f32) = (288., 52.);
 
 const INK: u32 = 0xf1f2f7;
-const INK_2: u32 = 0xb7bac4;
 const INK_3: u32 = 0x858994;
 const MINT: u32 = 0x8fe3c6;
 const RED: u32 = 0xff9a9a;
 
+/// The card: near-black glass, with a 1pt rim as its only edge.
 fn card() -> gpui::Background {
     linear_gradient(
         180.,
-        linear_color_stop(rgba(0x050508f0), 0.),
-        linear_color_stop(rgba(0x1c1c23f2), 1.),
+        linear_color_stop(rgba(0x08080bf2), 0.),
+        linear_color_stop(rgba(0x16161df5), 1.),
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum View {
-    #[default]
-    Pill,
-    Transcript,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Rest,
+    Hover,
+    Live,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feature {
+    Dictate,
     History,
     Settings,
 }
 
+impl Feature {
+    fn glyph(self) -> &'static str {
+        match self {
+            Feature::Dictate => "mic",
+            Feature::History => "clock",
+            Feature::Settings => "gear",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Feature::Dictate => "wisper-dictate",
+            Feature::History => "wisper-history",
+            Feature::Settings => "wisper-settings",
+        }
+    }
+}
+
+struct Notice {
+    text: String,
+    bad: bool,
+    at: Instant,
+}
+
 pub struct Core {
     pub dictation: Arc<DictationManager>,
-    pub handle: DictationHandle,
     pub store: std::path::PathBuf,
 }
 
@@ -65,25 +109,26 @@ pub struct WisperApp {
     pub focus: FocusHandle,
     core: Core,
     sink: EventSink,
+    glyphs: Glyphs,
     hotkey_label: String,
     hotkey_detail: String,
     hotkey_registered: bool,
     status: String,
     status_bad: bool,
+    session_ready: bool,
     interim: String,
     polished: String,
     pasted: bool,
     fallback: bool,
-    history_offset: usize,
-    clip_rows: Vec<String>,
     last_app: String,
     levels: [f32; 5],
     rms: f32,
     is_speaking: bool,
-    phase: String,
-    view: View,
-    history: Vec<crate::core::history::HistoryRow>,
-    toast: Option<(String, std::time::Instant)>,
+    hands_free: bool,
+    hovering: bool,
+    hover_icon: Option<Feature>,
+    notice: Option<Notice>,
+    settings: Option<AnyWindowHandle>,
 }
 
 impl WisperApp {
@@ -95,104 +140,171 @@ impl WisperApp {
         detail: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let history = History::new(&core.store).rows;
-        let clip_rows = ClipboardHistory::new(&core.store).rows().to_vec();
-        // The two sizes are one rule: pill + seam + panel. Fail here, not on screen.
-        debug_assert!((PILL_HEIGHT + GAP + PANEL_HEIGHT - TOTAL_HEIGHT).abs() < 0.01);
         Self {
             focus: cx.focus_handle(),
             core,
             sink,
+            glyphs: Glyphs::new(),
             hotkey_label: label,
             hotkey_detail: detail,
             hotkey_registered: registered,
             status: "Waiting for Meliora…".to_string(),
             status_bad: false,
+            session_ready: false,
             interim: String::new(),
             polished: String::new(),
             pasted: false,
             fallback: false,
-            history_offset: 0,
-            clip_rows,
             last_app: String::new(),
             levels: [0.0; 5],
             rms: 0.0,
             is_speaking: false,
-            phase: "listen".to_string(),
-            view: View::Pill,
-            history,
-            toast: None,
+            hands_free: false,
+            hovering: false,
+            hover_icon: None,
+            notice: None,
+            settings: None,
         }
     }
 
-    pub fn attach_window(&mut self, _window: AnyWindowHandle) {}
-
-    /// Summoned: open the mic on the desktop and show the transcript panel.
-    /// Summoning mid-turn cancels it instead of stacking a second one — a
-    /// tray click has no release edge, so the toggle is the stop.
-    pub fn summon(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn shape(&self) -> Shape {
         match self.core.dictation.phase() {
-            TurnPhase::Listening | TurnPhase::Polishing => {
-                self.core.handle.cancel();
-            }
+            TurnPhase::Listening | TurnPhase::Polishing => Shape::Live,
+            _ if self.hovering || self.notice.is_some() => Shape::Hover,
+            _ => Shape::Rest,
+        }
+    }
+
+    /// Hotkey down: hold to talk, or upgrade a turn to hands-free.
+    pub fn press(&mut self, cx: &mut Context<Self>) {
+        self.record_target();
+        self.core.dictation.press();
+        cx.notify();
+    }
+
+    /// Hotkey up: the manager defers the stop just long enough to catch a
+    /// double press.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.core.dictation.release();
+        cx.notify();
+    }
+
+    /// Tray "Dictate" or a click on the mic glyph.
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.record_target();
+        self.core.dictation.toggle();
+        cx.notify();
+    }
+
+    /// The frontmost app, recorded when a turn starts — off the UI thread,
+    /// because the lookup shells out to the OS. Without it a click on the
+    /// pill would name Wisper itself as the paste target.
+    fn record_target(&self) {
+        let manager = self.core.dictation.clone();
+        std::thread::spawn(move || manager.set_target(crate::host::frontmost_app()));
+    }
+
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        match self.core.dictation.phase() {
+            TurnPhase::Listening => self.core.dictation.finish(),
+            TurnPhase::Polishing => {}
+            _ => self.paste_current(cx),
+        }
+        cx.notify();
+    }
+
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        match self.core.dictation.phase() {
+            TurnPhase::Listening | TurnPhase::Polishing => self.core.dictation.cancel(),
             _ => {
-                self.core.handle.start();
-                self.view = View::Transcript;
+                self.polished.clear();
+                self.set_notice("Nothing to discard", false, cx);
             }
         }
         cx.notify();
     }
 
-    /// Hotkey released: close the mic. The committed line arrives on the
-    /// socket, the pump hands it to the turn manager, and the polished text
-    /// pastes itself into the focused app.
-    pub fn release(&mut self, cx: &mut Context<Self>) {
-        self.core.dictation.stop();
-        cx.notify();
+    fn activate_feature(&mut self, feature: Feature, cx: &mut Context<Self>) {
+        match feature {
+            Feature::Dictate => self.toggle(cx),
+            Feature::History => self.open_settings(Tab::History, cx),
+            Feature::Settings => self.open_settings(Tab::General, cx),
+        }
     }
 
-    pub fn open_settings_public(&mut self, cx: &mut Context<Self>) {
-        self.view = View::Settings;
-        cx.notify();
-    }
-
-    pub fn open_history_public(&mut self, cx: &mut Context<Self>) {
-        self.reload_lists();
-        self.view = View::History;
-        cx.notify();
+    /// Settings and History belong to their own window — opening them must
+    /// never turn the pill into a panel.
+    pub fn open_settings(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings {
+            if handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let bounds = {
+            let display = cx.primary_display();
+            let (x, y) = display
+                .map(|display| {
+                    let bounds = display.bounds();
+                    (
+                        bounds.origin.x + bounds.size.width / 2.0 - px(settings::WIDTH / 2.0),
+                        bounds.origin.y + bounds.size.height / 2.0 - px(settings::HEIGHT / 2.0),
+                    )
+                })
+                .unwrap_or((px(240.), px(120.)));
+            Bounds::new(point(x, y), size(px(settings::WIDTH), px(settings::HEIGHT)))
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: WindowKind::Normal,
+            is_resizable: false,
+            is_minimizable: false,
+            is_movable: true,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let store = self.core.store.clone();
+        let label = self.hotkey_label.clone();
+        let detail = self.hotkey_detail.clone();
+        let registered = self.hotkey_registered;
+        let status = self.status.clone();
+        let status_bad = self.status_bad;
+        let sink = self.sink.clone();
+        let opened = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                SettingsApp::new(
+                    store, label, detail, registered, status, status_bad, tab, sink, cx,
+                )
+            });
+            window.focus(&view.read(cx).focus);
+            view
+        });
+        if let Ok(handle) = opened {
+            self.settings = Some(handle.into());
+            crate::host::remove_window_shadow();
+        }
     }
 
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         let mut history = History::new(&self.core.store);
         history.clear();
-        self.history = history.rows;
         let mut clips = ClipboardHistory::new(&self.core.store);
         clips.clear();
-        self.clip_rows.clear();
-        self.history_offset = 0;
-        self.toast = Some(("History cleared".to_string(), std::time::Instant::now()));
-        cx.notify();
+        self.set_notice("History cleared", false, cx);
     }
 
-    fn reload_lists(&mut self) {
-        self.history = History::new(&self.core.store).rows;
-        self.clip_rows = ClipboardHistory::new(&self.core.store).rows().to_vec();
-        self.history_offset = self
-            .history_offset
-            .min(self.history.len().saturating_sub(1));
-    }
-
-    /// Paste the staged polish into the focused app, on a worker thread so
-    /// the clipboard dance and the paste keystroke never hitch the GPU frame.
-    /// Only a committed final pastes; interim text is display only, always.
-    /// A turn pastes once: after `Pasted`, Enter is a no-op, not a duplicate.
+    /// Paste the staged polish into the focused app, on a worker thread so the
+    /// clipboard dance and the paste keystroke never hitch a GPU frame. Only a
+    /// committed final pastes; interim text is display only, always. A turn
+    /// pastes once: after `Pasted`, ✓ is a no-op, not a duplicate.
     fn paste_current(&mut self, cx: &mut Context<Self>) {
         if self.polished.trim().is_empty() {
-            self.toast = Some((
-                "Nothing staged yet — dictate first".to_string(),
-                std::time::Instant::now(),
-            ));
-            cx.notify();
+            self.set_notice("Nothing staged yet — dictate first", true, cx);
             return;
         }
         if self.pasted {
@@ -204,35 +316,17 @@ impl WisperApp {
         let app = self.last_app.clone();
         let store = self.core.store.clone();
         let sink = self.sink.clone();
-        std::thread::spawn(move || match crate::host::insert_text(&text) {
-            Ok(displaced) => {
-                let mut history = History::new(&store);
-                history.push(history_text(&interim, &text), app);
-                ClipboardHistory::record(&store, displaced, &text);
-                sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
-            }
-            Err(message) => sink(UiEvent::Dictation(DictationEvent::Failed { message })),
-        });
-        cx.notify();
-    }
-
-    /// Copy a clipboard-history row again (History panel, keys `1`–`5`).
-    /// Copy-only, on purpose: the panel holds the focus, so a keystroke
-    /// would land in Wisper itself. The row goes on the clipboard and the
-    /// user pastes it where they like. This is not a dictation: it never
-    /// touches the turn machine or the dictation history.
-    fn recopy_clipboard(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(text) = self.clip_rows.get(index).cloned() else {
-            return;
-        };
-        let store = self.core.store.clone();
-        let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let displaced = crate::host::peek_clipboard();
-            match crate::host::copy_text(&text) {
-                Ok(()) => {
+            // A click on ✓ moved focus to the pill; give the target its focus
+            // back before the keystroke, or the paste lands in our own window.
+            crate::host::activate_app(&app);
+            std::thread::sleep(Duration::from_millis(90));
+            match crate::host::insert_text(&text) {
+                Ok(displaced) => {
+                    let mut history = History::new(&store);
+                    history.push(history_text(&interim, &text), app);
                     ClipboardHistory::record(&store, displaced, &text);
-                    sink(UiEvent::Dictation(DictationEvent::Copied { text }));
+                    sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
                 }
                 Err(message) => sink(UiEvent::Dictation(DictationEvent::Failed { message })),
             }
@@ -240,39 +334,44 @@ impl WisperApp {
         cx.notify();
     }
 
-    fn cancel_turn(&mut self, cx: &mut Context<Self>) {
-        self.core.handle.cancel();
-        self.view = View::Pill;
+    fn set_notice(&mut self, text: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            bad,
+            at: Instant::now(),
+        });
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2600))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let stale = this
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.at.elapsed() >= Duration::from_millis(2500));
+                if stale {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        // The tray menu owns the same verbs; the keyboard is the fast path.
         if event.keystroke.modifiers.platform {
             match event.keystroke.key.as_str() {
-                "," => self.open_settings_public(cx),
-                "h" => self.open_history_public(cx),
+                "," => self.open_settings(Tab::General, cx),
+                "h" => self.open_settings(Tab::History, cx),
                 "q" => (self.sink)(UiEvent::Shell(crate::core::ShellEvent::Quit)),
                 _ => {}
             }
             return;
         }
         match event.keystroke.key.as_str() {
-            "escape" => self.cancel_turn(cx),
-            "enter" => self.paste_current(cx),
-            "up" if self.view == View::History => {
-                self.history_offset = self.history_offset.saturating_sub(1);
-                cx.notify();
-            }
-            "down" if self.view == View::History => {
-                let max = self.history.len().saturating_sub(1);
-                self.history_offset = (self.history_offset + 1).min(max);
-                cx.notify();
-            }
-            key if self.view == View::History && ("1"..="5").contains(&key) => {
-                let index: usize = key.parse().unwrap_or(1);
-                self.recopy_clipboard(index - 1, cx);
-            }
+            "escape" => self.discard(cx),
+            "enter" => self.commit(cx),
             _ => {}
         }
     }
@@ -281,14 +380,17 @@ impl WisperApp {
         match event {
             UiEvent::Session(state) => match state {
                 SessionState::Waiting => {
+                    self.session_ready = false;
                     self.status = "Waiting for Meliora…".to_string();
                     self.status_bad = false;
                 }
                 SessionState::Ready { .. } => {
-                    self.status = "Ready — hold hotkey and speak".to_string();
+                    self.session_ready = true;
+                    self.status = "Ready".to_string();
                     self.status_bad = false;
                 }
                 SessionState::HealthOnly { error, reason } => {
+                    self.session_ready = false;
                     self.status = if error.is_empty() {
                         format!("Dictation closed ({reason})")
                     } else {
@@ -297,6 +399,7 @@ impl WisperApp {
                     self.status_bad = true;
                 }
                 SessionState::Refused { message, .. } => {
+                    self.session_ready = false;
                     self.status = message;
                     self.status_bad = true;
                 }
@@ -305,24 +408,23 @@ impl WisperApp {
                 let LevelFrame {
                     rms,
                     bands,
-                    phase,
                     is_speaking,
                 } = frame;
                 self.levels = bands;
                 self.rms = rms;
-                // The level frame carries the desktop's own phase verdict —
-                // same source as `assistantPhase`, so both drive one line.
-                self.phase = phase;
                 self.is_speaking = is_speaking;
             }
             UiEvent::Interim(text) => {
                 self.interim = text;
-                self.view = View::Transcript;
             }
             UiEvent::Dictation(DictationEvent::Listening) => {
                 self.interim.clear();
                 self.polished.clear();
-                self.view = View::Transcript;
+                self.pasted = false;
+                self.notice = None;
+            }
+            UiEvent::Dictation(DictationEvent::HandsFree { on }) => {
+                self.hands_free = on;
             }
             UiEvent::Dictation(DictationEvent::Polishing { raw }) => {
                 self.interim = raw;
@@ -338,235 +440,322 @@ impl WisperApp {
                 self.last_app = app;
                 self.pasted = false;
                 self.fallback = fallback;
-                // The release was the gesture: the polished text goes into
-                // the focused app on its own. Enter only retries a paste
-                // that failed.
+                // Release (or ✓) was the gesture: the polished text goes into
+                // the focused app on its own. Enter only retries a failure.
                 self.paste_current(cx);
                 return;
-            }
-            UiEvent::Dictation(DictationEvent::Copied { text }) => {
-                self.reload_lists();
-                self.toast = Some((
-                    format!("Copied “{}” — paste it where you like", clip_preview(&text)),
-                    std::time::Instant::now(),
-                ));
             }
             UiEvent::Dictation(DictationEvent::Pasted { text }) => {
                 self.polished = text;
                 self.last_app.clear();
-                self.reload_lists();
-                self.view = View::Pill;
-                // A fallback insert is still the user's own words — but the
-                // pill must not claim the Brain cleaned them.
+                self.hands_free = false;
                 let mark = if self.fallback {
-                    "Pasted (basic cleanup — Brain unreachable)"
+                    "Pasted — basic cleanup (Brain unreachable)"
                 } else {
                     "Pasted ✓"
                 };
-                self.toast = Some((mark.to_string(), std::time::Instant::now()));
-            }
-            UiEvent::Dictation(DictationEvent::Cancelled) => {
-                self.view = View::Pill;
-            }
-            UiEvent::Dictation(DictationEvent::Failed { message }) => {
-                self.status = message;
-                self.status_bad = true;
-                // A failed paste may be retried with Enter; a failed start
-                // or polish leaves nothing staged, so Enter stays a no-op.
-                self.pasted = false;
-            }
-            UiEvent::Phase(phase) => {
-                self.phase = phase;
-            }
-            UiEvent::Shell(crate::core::ShellEvent::ShowSettings) => {
-                self.view = View::Settings;
-            }
-            UiEvent::Shell(crate::core::ShellEvent::ShowHistory) => {
-                self.reload_lists();
-                self.view = View::History;
-            }
-            UiEvent::Shell(crate::core::ShellEvent::ClearHistory) => {
-                self.clear_history(cx);
+                self.set_notice(mark, false, cx);
                 return;
             }
-            _ => {}
+            UiEvent::Dictation(DictationEvent::Copied { text }) => {
+                self.set_notice(format!("Copied “{}”", short(&text)), false, cx);
+                return;
+            }
+            UiEvent::Dictation(DictationEvent::Cancelled) => {
+                self.polished.clear();
+                self.hands_free = false;
+                self.set_notice("Discarded", false, cx);
+                return;
+            }
+            UiEvent::Dictation(DictationEvent::Failed { message }) => {
+                self.status = message.clone();
+                self.status_bad = true;
+                self.pasted = false;
+                self.set_notice(message, true, cx);
+                return;
+            }
+            UiEvent::Shell(_) => {}
         }
         cx.notify();
     }
+
+    // ---------- drawing ----------------------------------------------------
+
+    fn rest_card(&self) -> AnyElement {
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.glyphs.img(
+                "mic",
+                if self.session_ready {
+                    Tint::Ink2
+                } else {
+                    Tint::Ink3
+                },
+                13.,
+            ))
+            .into_any_element()
+    }
+
+    fn hover_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(notice) = &self.notice {
+            return self.notice_card(notice);
+        }
+        let label = match self.hover_icon {
+            Some(Feature::Dictate) => format!("Dictate · {}", self.hotkey_label),
+            Some(Feature::History) => "History".to_string(),
+            Some(Feature::Settings) => "Settings".to_string(),
+            None => self.hotkey_label.clone(),
+        };
+        div()
+            .w_full()
+            .h_full()
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(self.feature_button(Feature::Dictate, cx))
+            .child(self.feature_button(Feature::History, cx))
+            .child(self.feature_button(Feature::Settings, cx))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .pr(px(8.))
+                    .text_size(px(10.5))
+                    .text_color(gpui::rgb(if self.status_bad { RED } else { INK_3 }))
+                    .truncate()
+                    .child(SharedString::from(label)),
+            )
+            .into_any_element()
+    }
+
+    fn notice_card(&self, notice: &Notice) -> AnyElement {
+        div()
+            .w_full()
+            .h_full()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .child(self.glyphs.img(
+                if notice.bad { "x" } else { "check" },
+                if notice.bad { Tint::Red } else { Tint::Mint },
+                11.,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(gpui::rgb(if notice.bad { RED } else { INK }))
+                    .child(SharedString::from(notice.text.clone())),
+            )
+            .into_any_element()
+    }
+
+    fn live_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let polishing = self.core.dictation.phase() == TurnPhase::Polishing;
+        div()
+            .w_full()
+            .h_full()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(self.waveform(polishing))
+            .child(div().flex_1())
+            .child(self.round_button("check", Tint::Mint, 0x8fe3c62e, true, cx))
+            .child(self.round_button("x", Tint::Ink2, 0xffffff14, false, cx))
+            .into_any_element()
+    }
+
+    /// Nine bars, level-shaped, mint. While polishing the wave settles into a
+    /// flat, dim row: the mic is closed and the pill says so.
+    fn waveform(&self, polishing: bool) -> AnyElement {
+        let bars: Vec<AnyElement> = (0..9)
+            .map(|index| {
+                let level = self.levels[index % 5].clamp(0.0, 1.0);
+                let height = if polishing {
+                    4.0 + (index % 3) as f32
+                } else {
+                    3.0 + level * 19.0 * (0.65 + 0.35 * self.rms.clamp(0.0, 1.0))
+                };
+                let alpha = if polishing { 0x59 } else { 0xcc };
+                div()
+                    .w(px(3.))
+                    .h(px(height))
+                    .rounded(px(1.5))
+                    .bg(rgba((MINT << 8) | alpha))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(rgba(
+                if self.is_speaking || self.hands_free {
+                    (MINT << 8) | 0xff
+                } else {
+                    (INK_3 << 8) | 0xff
+                },
+            )))
+            .children(bars)
+            .into_any_element()
+    }
+
+    fn round_button(
+        &self,
+        glyph: &'static str,
+        tint: Tint,
+        background: u32,
+        commit: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(if commit {
+                "wisper-commit"
+            } else {
+                "wisper-discard"
+            })
+            .w(px(24.))
+            .h(px(24.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(background))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgba(0xffffff2a)))
+            .child(self.glyphs.img(glyph, tint, 11.))
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                if commit {
+                    this.commit(cx);
+                } else {
+                    this.discard(cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn feature_button(&self, feature: Feature, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.hover_icon == Some(feature);
+        div()
+            .id(feature.id())
+            .w(px(28.))
+            .h(px(28.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(active, |el| el.bg(rgba(0xffffff1c)))
+            .child(self.glyphs.img(
+                feature.glyph(),
+                if active { Tint::Ink } else { Tint::Ink2 },
+                15.,
+            ))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered {
+                    this.hover_icon = Some(feature);
+                } else if this.hover_icon == Some(feature) {
+                    this.hover_icon = None;
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                this.activate_feature(feature, cx);
+            }))
+            .into_any_element()
+    }
 }
 
-fn showing_toast(toast: &Option<(String, std::time::Instant)>) -> Option<String> {
-    toast.as_ref().and_then(|(text, at)| {
-        if at.elapsed() < std::time::Duration::from_millis(2500) {
-            Some(text.clone())
-        } else {
-            None
-        }
-    })
+fn short(text: &str) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= 28 {
+        flat
+    } else {
+        flat.chars().take(27).collect::<String>() + "…"
+    }
 }
 
 impl Render for WisperApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let turn = self.core.dictation.phase();
-        let turn_text = match turn {
-            TurnPhase::Idle => "idle",
-            TurnPhase::Listening => "listening",
-            TurnPhase::Polishing => "polishing",
-            TurnPhase::Done => "done",
+        let shape = self.shape();
+        let (width, height) = match shape {
+            Shape::Rest => REST,
+            Shape::Hover => HOVER,
+            Shape::Live => LIVE,
         };
-        let dot = if self.is_speaking { MINT } else { INK_3 };
-        let main_text = if self.polished.is_empty() {
-            if self.interim.is_empty() {
-                SharedString::from("Hold the hotkey and speak — release to polish + paste")
-            } else {
-                SharedString::from(self.interim.clone())
-            }
-        } else {
-            SharedString::from(self.polished.clone())
+        let content: AnyElement = match shape {
+            Shape::Rest => self.rest_card(),
+            Shape::Hover => self.hover_card(cx),
+            Shape::Live => self.live_card(cx),
         };
-        let status_color = if self.status_bad { RED } else { INK_3 };
-
-        let mut panel = div().flex().flex_col().gap(px(8.));
-        match self.view {
-            View::History => {
-                panel = panel.child(div().text_size(px(13.)).text_color(gpui::rgb(INK)).child(
-                    SharedString::from(format!("History — {} pastes", self.history.len())),
-                ));
-                // Eight rows fit the 392pt panel; ↑/↓ pages the rest.
-                // Nothing is reachable only by scrolling without a key.
-                let shown = self
-                    .history_offset
-                    .min(self.history.len().saturating_sub(1));
-                self.history_offset = shown;
-                for row in self.history.iter().skip(shown).take(8) {
-                    panel =
-                        panel.child(div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(
-                            SharedString::from(format!("{} · {} — {}", row.at, row.app, row.text)),
-                        ));
-                }
-                if !self.clip_rows.is_empty() {
-                    panel =
-                        panel.child(div().text_size(px(11.)).text_color(gpui::rgb(INK_3)).child(
-                            SharedString::from("Clipboard — press 1–5 to copy again".to_string()),
-                        ));
-                    for (index, row) in self.clip_rows.iter().take(5).enumerate() {
-                        panel = panel.child(
-                            div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(
-                                SharedString::from(format!("{}  {}", index + 1, clip_preview(row))),
-                            ),
-                        );
-                    }
-                }
-            }
-            View::Settings => {
-                panel = panel
-                    .child(
-                        div().text_size(px(13.)).text_color(gpui::rgb(INK)).child(SharedString::from(
-                            format!(
-                                "Settings — hotkey {} ({})",
-                                self.hotkey_label,
-                                if self.hotkey_registered { "live" } else { "refused" }
-                            ),
-                        )),
-                    )
-                    .child(
-                        div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(SharedString::from(
-                            self.hotkey_detail.clone(),
-                        )),
-                    )
-                    .child(
-                        div().text_size(px(11.)).text_color(gpui::rgb(INK_2)).child(SharedString::from(
-                            "Dictionary and styles live beside history.json — edit them while Wisper is closed.".to_string(),
-                        )),
-                    );
-            }
-            _ => {
-                panel =
-                    panel
-                        .child(
-                            div()
-                                .text_size(px(20.))
-                                .text_color(gpui::rgb(INK))
-                                .child(main_text),
-                        )
-                        .child(div().flex().flex_row().gap(px(4.)).children(
-                            self.levels.iter().map(|level| {
-                                let height = 4.0 + level.clamp(0.0, 1.0) * 22.0;
-                                div()
-                                    .w(px(5.))
-                                    .h(px(height))
-                                    .rounded(px(3.))
-                                    .bg(gpui::rgb(MINT))
-                            }),
-                        ));
-            }
-        }
-        if let Some(toast) = showing_toast(&self.toast) {
-            panel = panel.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(gpui::rgb(MINT))
-                    .child(SharedString::from(toast)),
-            );
-        }
-
         div()
-            .w(px(WIDTH))
-            .h(px(if self.view == View::Pill {
-                PILL_HEIGHT
-            } else {
-                TOTAL_HEIGHT
-            }))
-            .rounded(px(RADIUS))
-            .bg(card())
-            .border_1()
-            .border_color(rgba(0xffffff13))
-            .p(px(24.))
+            .id("wisper-pill")
+            .w(px(WINDOW_W))
+            .h(px(WINDOW_H))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .items_center()
+            .track_focus(&self.focus)
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if this.hovering != *hovered {
+                    this.hovering = *hovered;
+                    if !*hovered {
+                        this.hover_icon = None;
+                    }
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_key(event, window, cx);
             }))
+            .child(div().flex_1())
             .child(
                 div()
+                    .w(px(width))
+                    .h(px(height))
                     .flex()
-                    .flex_row()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded_full()
-                            .bg(gpui::rgb(dot)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(gpui::rgb(INK_2))
-                            .child(SharedString::from(format!(
-                                "{} · {} · rms {:.2}",
-                                self.phase, turn_text, self.rms
-                            ))),
-                    ),
+                    .justify_center()
+                    .rounded_full()
+                    .bg(card())
+                    .border_1()
+                    .border_color(rgba(0xffffff14))
+                    .overflow_hidden()
+                    .child(content),
             )
-            .child(panel)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .text_size(px(10.5))
-                    .text_color(gpui::rgb(INK_2))
-                    .child(SharedString::from(self.status.clone()))
-                    .child(SharedString::from(self.hotkey_label.clone())),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(gpui::rgb(status_color))
-                    .child(SharedString::from(self.hotkey_detail.clone())),
-            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_wide_and_tall_enough_for_every_pill() {
+        assert!(LIVE.0 <= WINDOW_W);
+        assert!(LIVE.1 <= WINDOW_H);
+        assert!(REST.0 < HOVER.0 && HOVER.0 < LIVE.0);
+    }
+
+    #[test]
+    fn the_capsule_never_looks_like_a_panel() {
+        assert!(LIVE.1 <= 56.0);
+        assert!(LIVE.0 <= WINDOW_W - 8.0);
+    }
+
+    #[test]
+    fn a_notice_is_one_short_line() {
+        assert_eq!(short("Pasted ✓"), "Pasted ✓");
+        let long = "x".repeat(120);
+        assert!(short(&long).chars().count() <= 28);
+        assert!(short("a\n b\tc").contains(' '));
     }
 }
