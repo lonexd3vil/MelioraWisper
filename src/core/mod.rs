@@ -1,0 +1,141 @@
+//! Core: everything that is not a pixel.
+//!
+//! The rule this module keeps: the core never touches a window. It reads the
+//! desktop's discovery file, holds the single event socket, runs the dictation
+//! state machine, and reports through `EventSink`. Pixels, focus and platform
+//! handles stay in `src/ui` and `src/host.rs`.
+
+pub mod bridge;
+pub mod dictation;
+pub mod dictionary;
+pub mod history;
+pub mod hotkey;
+pub mod inserter;
+pub mod polish;
+pub mod session;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// One event from the core to the view. The view never calls the desktop.
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+    Session(SessionState),
+    Levels(LevelFrame),
+    Interim(String),
+    Phase(String),
+    Dictation(DictationEvent),
+    Shell(ShellEvent),
+}
+
+/// Whether the desktop can be used right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionState {
+    Waiting,
+    HealthOnly { reason: String, error: String },
+    Ready { capabilities: Vec<String> },
+    Refused { code: String, message: String },
+}
+
+/// One ~60 Hz meter frame, straight from `voiceLevel`. Post-AEC smoothed
+/// values from the desktop's own UI — never recomputed here.
+#[derive(Debug, Clone, Default)]
+pub struct LevelFrame {
+    pub rms: f32,
+    pub bands: [f32; 5],
+    pub phase: String,
+    pub is_speaking: bool,
+}
+
+/// Dictation turns, as the state machine sees them.
+#[derive(Debug, Clone)]
+pub enum DictationEvent {
+    Listening,
+    Polishing {
+        raw: String,
+    },
+    Ready {
+        raw: String,
+        polished: String,
+        app: String,
+    },
+    Pasted {
+        text: String,
+    },
+    Cancelled,
+    Failed {
+        message: String,
+    },
+}
+
+/// Verbs from the menu bar / tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellEvent {
+    Toggle,
+    Summon,
+    ShowSettings,
+    ShowHistory,
+    ClearHistory,
+    Quit,
+}
+
+pub type EventSink = Arc<dyn Fn(UiEvent) + Send + Sync + 'static>;
+
+/// Platform application-support root for the desktop's discovery file.
+pub fn data_root() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join("Library/Application Support");
+        }
+        PathBuf::from("/tmp")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(dir) = std::env::var("APPDATA") {
+            return PathBuf::from(dir);
+        }
+        PathBuf::from(".")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        PathBuf::from(".")
+    }
+}
+
+/// This app's own config dir: settings, dictionary, history.
+pub fn store_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let dir = PathBuf::from(home)
+                .join("Library/Application Support/com.unravlerstudio.meliora.wisper");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir;
+        }
+        PathBuf::from(".")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(dir) = std::env::var("APPDATA") {
+            let dir = PathBuf::from(dir).join("com.unravlerstudio.meliora.wisper");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir;
+        }
+        PathBuf::from(".")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        PathBuf::from(".")
+    }
+}
+
+/// Restrict a file to owner-only. Best-effort on Windows.
+#[cfg(unix)]
+pub fn restrict_file(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+pub fn restrict_file(_path: &std::path::Path) {}
