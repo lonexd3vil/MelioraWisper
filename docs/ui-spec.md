@@ -81,11 +81,23 @@ closed and the pill says so.
 | press while hands-free | stop, polish, paste |
 | ✓ | stop a live turn (the final pastes when it lands) or paste a staged one |
 | ✕ | discard: stop the mic and paste nothing |
-| tray → Dictate | same as the mic button: start hands-free, or finish |
-| tray → History / Settings | open the settings window on that tab |
+| menu → Dictate | same as the mic button: start hands-free, or finish |
+| menu → History / Settings | open the settings window on that tab |
+| menu → Clear history / Quit | empty both histories · exit the app |
 | Esc | discard |
 | Enter | retry a paste that failed |
 | ⌘, / ⌘H / ⌘Q | settings · history · quit |
+
+### The menu-bar menu
+
+A click on the menu-bar item opens a **232 × 186 popover the app draws itself**:
+Dictate (with the hotkey beside it), History, Settings…, a rule, Clear history,
+Quit MelioraWisper. Esc closes it and every row closes it on the way out.
+
+It is placed under the item from the rect the click event carries. The status
+item's own `rect()` reports a zero-height frame on macOS 27, and an `NSMenu`
+attached to the item is presented from that frame — above the top of the
+screen, invisible. That is why the menu looked dead.
 
 The release waits 260ms before it stops the mic so the second press of a
 double tap can claim the turn instead of losing the first words. A stop whose
