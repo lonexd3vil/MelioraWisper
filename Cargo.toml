@@ -1,0 +1,65 @@
+[package]
+name = "meliora-wisper"
+version = "0.1.0"
+description = "MelioraWisper — a Wispr-Flow-like dictate-anywhere voice extension for Meliora, drawn with GPUI"
+authors = ["Meliora"]
+edition = "2021"
+rust-version = "1.90"
+
+# A native, GPU-drawn dictation bar. No WebView and no Tauri: GPUI owns the
+# window, the text and every pixel, while `src/core` keeps the desktop bridge
+# exactly as `doc/meliora-extensions-contract.md` specifies — discovery file,
+# per-launch token, health gate, voice session, inference polish.
+[[bin]]
+name = "meliora-wisper"
+path = "src/main.rs"
+
+[dependencies]
+# `runtime_shaders` compiles GPUI's own renderer shaders through the Metal API
+# at launch instead of invoking `xcrun metal` during the build. Required on
+# machines without the Xcode Metal Toolchain component.
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+base64 = "0.22"
+
+# Desktop bridge: plain HTTP to 127.0.0.1 for status/command/chat, plus one
+# server-push WebSocket for voice levels and inference deltas. rustls is linked
+# explicitly so the build does not depend on a platform TLS stack that differs
+# between macOS and Windows.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+futures = "0.3"
+
+# Global summon hotkey + menu-bar presence, same crates meliora-search uses.
+global-hotkey = "0.9"
+tray-icon = "0.26"
+
+# Dictate-anywhere insertion: save the clipboard, copy the polished text, send
+# Cmd/Ctrl+V, then restore what was there. `enigo` sends the paste keystroke;
+# `arboard` is the clipboard save/restore.
+arboard = "3"
+enigo = "0.6"
+
+# Case- and accent-insensitive dictionary matching.
+unicode-normalization = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+
+[dev-dependencies]
+tempfile = "3"
