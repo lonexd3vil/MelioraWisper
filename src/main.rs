@@ -60,7 +60,26 @@ fn main() {
                 Err(error) => (spec.clone(), error, false),
             };
             let hotkey_label = hotkey::display_label(&hotkey_label);
-            host::install_tray(&hotkey_label, sink.clone());
+
+            // A status item built before the run loop turns never gets a frame
+            // (`rect()` stays 0 × 0 and nothing appears in the menu bar), and a
+            // Dock-less agent with no menu-bar item has no way in at all. One
+            // turn of the loop first, then build it. This runs on the main
+            // thread, which AppKit requires for a status item.
+            let tray_label = hotkey_label.clone();
+            let tray_sink = sink.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                if !host::install_tray(&tray_label, tray_sink) {
+                    eprintln!(
+                        "meliora-wisper: the menu-bar item was refused; the pill \
+                         is the only way in"
+                    );
+                }
+            })
+            .detach();
 
             let dictation = Arc::new(DictationManager::new(
                 data_root.clone(),
@@ -180,6 +199,10 @@ fn main() {
                         }
                         UiEvent::Shell(ShellEvent::ClearHistory) => {
                             let _ = view.update(cx, |view, cx| view.clear_history(cx));
+                        }
+                        UiEvent::Shell(ShellEvent::ShowMenu { x, y }) => {
+                            host::unhide();
+                            let _ = view.update(cx, |view, cx| view.open_menu(x, y, cx));
                         }
                         UiEvent::Shell(ShellEvent::Quit) => {
                             let _ = cx.update(|cx| cx.quit());
