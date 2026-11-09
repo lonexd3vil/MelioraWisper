@@ -183,6 +183,17 @@ impl WisperApp {
         }
     }
 
+    fn hover(&mut self, inside: bool, cx: &mut Context<Self>) {
+        if self.hovering == inside {
+            return;
+        }
+        self.hovering = inside;
+        if !inside {
+            self.hover_icon = None;
+        }
+        cx.notify();
+    }
+
     fn shape(&self) -> Shape {
         match self.core.dictation.phase() {
             TurnPhase::Listening | TurnPhase::Polishing => Shape::Live,
@@ -278,7 +289,10 @@ impl WisperApp {
             titlebar: None,
             focus: true,
             show: true,
-            kind: WindowKind::Normal,
+            // A non-activating panel accepts clicks while the agent is not the
+            // frontmost app. A `Normal` window of an unbundled process never
+            // becomes key, so it painted and then ignored every click.
+            kind: WindowKind::PopUp,
             is_resizable: false,
             is_minimizable: false,
             is_movable: true,
@@ -304,6 +318,14 @@ impl WisperApp {
         if let Ok(handle) = opened {
             self.settings = Some(handle.into());
             crate::host::remove_window_shadow();
+            // Accessory app: the new window is not key until the app is
+            // active, so without this it draws and then ignores every click.
+            crate::host::activate();
+            if let Some(handle) = self.settings {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        } else if let Err(error) = opened {
+            eprintln!("meliora-wisper: the settings window could not open: {error}");
         }
     }
 
@@ -356,7 +378,11 @@ impl WisperApp {
             view
         });
         match opened {
-            Ok(handle) => self.menu = Some(handle.into()),
+            Ok(handle) => {
+                self.menu = Some(handle.into());
+                crate::host::activate();
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
             Err(error) => {
                 eprintln!("meliora-wisper: the menu window could not open: {error}");
             }
@@ -785,21 +811,13 @@ impl Render for WisperApp {
             .flex_col()
             .items_center()
             .track_focus(&self.focus)
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if this.hovering != *hovered {
-                    this.hovering = *hovered;
-                    if !*hovered {
-                        this.hover_icon = None;
-                    }
-                    cx.notify();
-                }
-            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_key(event, window, cx);
             }))
             .child(div().flex_1())
             .child(
                 div()
+                    .id("wisper-card")
                     .w(px(width))
                     .h(px(height))
                     .flex()
@@ -810,6 +828,13 @@ impl Render for WisperApp {
                     .border_1()
                     .border_color(rgba(0xffffff14))
                     .overflow_hidden()
+                    // Hover belongs to the card, not the native window: the
+                    // frame is 300 × 64 and the pill far smaller, so window
+                    // hover stayed true in the transparent margin and the pill
+                    // never closed. Leaving the card now closes it.
+                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                        this.hover(*hovered, cx);
+                    }))
                     .child(content),
             )
     }
