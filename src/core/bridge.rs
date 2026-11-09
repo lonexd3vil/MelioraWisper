@@ -504,6 +504,12 @@ impl Bridge {
         Ok(value)
     }
 
+    /// The live gate, on demand: what `/v1/health` says right now. Used to
+    /// notice a desktop that serves our calls while refusing entitlement.
+    pub fn health(&self) -> Result<Health, BridgeError> {
+        health_at(self.info.port, STATUS_TIMEOUT)
+    }
+
     /// One of `startVoice` / `stopVoice` / `toggleMute` / `interruptReply`.
     pub fn voice_command(&self, name: &str) -> Result<Value, BridgeError> {
         self.request(
