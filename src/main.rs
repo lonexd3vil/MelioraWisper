@@ -33,6 +33,10 @@ fn main() {
     Application::new()
         .with_assets(ui::icons::Icons)
         .run(|cx: &mut App| {
+            // Menu-bar agent, not a Dock app: a dev `cargo run` should look
+            // like the shipped bundle, which carries LSUIElement.
+            host::hide_from_dock();
+
             let data_root = core::data_root();
             let store = core::store_dir();
 
