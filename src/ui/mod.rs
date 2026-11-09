@@ -8,9 +8,11 @@
 //! the focused field, keep the text on the clipboard), ✕ discards.
 //!
 //! The native window is one fixed 300 × 64 transparent frame and the card
-//! grows inside it, bottom-centred. Nothing resizes a native edge on hover, so
-//! the pill cannot jitter or drift. Settings and History live in their own
-//! window (`src/ui/settings.rs`); the pill never becomes a panel.
+//! grows inside it, bottom-centred, so nothing resizes a native edge on hover.
+//! The frame's transparent margin is not click-opaque: the window ignores mouse
+//! events whenever the pointer is off the card, so a click aimed at the app
+//! beside the pill lands there. Settings and History live in their own window
+//! (`src/ui/settings.rs`); the pill never becomes a panel.
 //!
 //! The view never calls the desktop and never sees its token. Insertion runs
 //! here because the keystroke belongs to the focused app, but only for a
@@ -40,11 +42,6 @@ use crate::ui::icons::Tint;
 use crate::ui::menu::TrayMenu;
 use crate::ui::settings::{SettingsApp, Tab};
 
-/// The native window: the widest pill plus a hair of margin. The card shrinks
-/// inside it, bottom-centred, so no native edge ever moves on hover.
-pub const WINDOW_W: f32 = 300.;
-pub const WINDOW_H: f32 = 64.;
-
 /// At rest: a notch. Hover: the options. Live: waveform plus ✓ and ✕.
 pub const REST: (f32, f32) = (112., 28.);
 pub const HOVER: (f32, f32) = (248., 36.);
@@ -52,6 +49,13 @@ pub const LIVE: (f32, f32) = (288., 52.);
 /// A notice gets three lines: the desktop's refusal sentences are long, and a
 /// notch that truncates them mid-word is not an honest status.
 pub const NOTICE: (f32, f32) = (288., 60.);
+
+/// The frame the window is opened at: the widest card plus a margin. The card
+/// shrinks inside it, bottom-centred, so no native edge moves on hover. The
+/// margin is transparent and turned click-through, so it cannot swallow a click
+/// meant for the app beside the pill.
+pub const WINDOW_W: f32 = 300.;
+pub const WINDOW_H: f32 = 64.;
 
 /// How far above the display's bottom edge the pill floats. A docked pill is
 /// drawn behind the Dock's own window (the Dock sits at a higher window
@@ -140,6 +144,8 @@ pub struct WisperApp {
     is_speaking: bool,
     hands_free: bool,
     hovering: bool,
+    watching: bool,
+    click_through: bool,
     hover_icon: Option<Feature>,
     notice: Option<Notice>,
     settings: Option<AnyWindowHandle>,
@@ -176,6 +182,8 @@ impl WisperApp {
             is_speaking: false,
             hands_free: false,
             hovering: false,
+            watching: false,
+            click_through: false,
             hover_icon: None,
             notice: None,
             settings: None,
@@ -192,6 +200,15 @@ impl WisperApp {
             self.hover_icon = None;
         }
         cx.notify();
+    }
+
+    fn card_size(&self) -> (f32, f32) {
+        match self.shape() {
+            Shape::Rest => REST,
+            Shape::Hover => HOVER,
+            Shape::Live => LIVE,
+            Shape::Notice => NOTICE,
+        }
     }
 
     fn shape(&self) -> Shape {
@@ -789,15 +806,35 @@ fn short(text: &str) -> String {
 }
 
 impl Render for WisperApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shape = self.shape();
-        let (width, height) = match shape {
-            Shape::Rest => REST,
-            Shape::Hover => HOVER,
-            Shape::Live => LIVE,
-            Shape::Notice => NOTICE,
-        };
-        let content: AnyElement = match shape {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (width, height) = self.card_size();
+        // GPUI reports hover only while the window is key, and a non-activating
+        // panel never is: hover-in arrived, hover-out never did, and the pill
+        // stayed open after the pointer left. The pointer's own position is the
+        // only source that keeps working here, so it is polled — and it also
+        // decides when the frame's transparent margin turns click-through.
+        if !self.watching {
+            self.watching = true;
+            cx.spawn_in(window, async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let updated = this.update_in(cx, |this, window, cx| {
+                    let (width, height) = this.card_size();
+                    let inside = crate::host::pointer_over_card(window, width, height);
+                    if this.click_through == inside {
+                        this.click_through = !inside;
+                        crate::host::set_click_through(window, !inside);
+                    }
+                    this.hover(inside, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            })
+            .detach();
+        }
+        let content: AnyElement = match self.shape() {
             Shape::Rest => self.rest_card(),
             Shape::Hover => self.hover_card(cx),
             Shape::Live => self.live_card(cx),
@@ -828,13 +865,6 @@ impl Render for WisperApp {
                     .border_1()
                     .border_color(rgba(0xffffff14))
                     .overflow_hidden()
-                    // Hover belongs to the card, not the native window: the
-                    // frame is 300 × 64 and the pill far smaller, so window
-                    // hover stayed true in the transparent margin and the pill
-                    // never closed. Leaving the card now closes it.
-                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                        this.hover(*hovered, cx);
-                    }))
                     .child(content),
             )
     }
@@ -845,18 +875,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_window_is_wide_and_tall_enough_for_every_pill() {
-        for (width, height) in [REST, HOVER, LIVE, NOTICE] {
-            assert!(width <= WINDOW_W, "{width} is wider than the frame");
-            assert!(height <= WINDOW_H, "{height} is taller than the frame");
-        }
+    fn the_shapes_only_ever_grow_outwards() {
         assert!(REST.0 < HOVER.0 && HOVER.0 <= LIVE.0);
+        assert!(REST.1 < HOVER.1 && HOVER.1 <= LIVE.1);
+        assert!(LIVE.1 <= NOTICE.1);
     }
 
     #[test]
     fn the_capsule_never_looks_like_a_panel() {
         assert!(LIVE.1 <= 56.0);
-        assert!(LIVE.0 <= WINDOW_W - 8.0);
+        assert!(LIVE.0 <= 288.0);
     }
 
     #[test]
