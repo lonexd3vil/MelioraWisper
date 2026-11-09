@@ -8,6 +8,15 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a release waits for a second press before it really stops the
+/// mic. Long enough to catch a double tap, short enough to feel like a release.
+pub const DOUBLE_PRESS_MS: u64 = 260;
+
+/// A stop that never produces a transcript would leave the pill recording
+/// forever. After this long the turn gives up and says so.
+pub const FINAL_TIMEOUT_MS: u64 = 8_000;
 
 use crate::core::bridge::Bridge;
 use crate::core::dictionary::Dictionary;
@@ -32,6 +41,15 @@ pub struct DictationManager {
     generation: Mutex<u64>,
     phase: Mutex<TurnPhase>,
     raw: Mutex<String>,
+    /// Hands-free: the key came back up but the mic stays open until a
+    /// commit, a discard, or another press.
+    hands_free: Mutex<bool>,
+    /// Every stop request takes a ticket. A deferred stop only fires while
+    /// its ticket is still the latest — a double press spends a new one.
+    stop_epoch: Mutex<u64>,
+    /// The app that was focused when the turn started. Looking it up at
+    /// paste time would name Wisper itself after a click on the pill.
+    target: Mutex<String>,
 }
 
 impl DictationManager {
@@ -43,6 +61,9 @@ impl DictationManager {
             generation: Mutex::new(0),
             phase: Mutex::new(TurnPhase::Idle),
             raw: Mutex::new(String::new()),
+            hands_free: Mutex::new(false),
+            stop_epoch: Mutex::new(0),
+            target: Mutex::new(String::new()),
         }
     }
 
@@ -110,9 +131,120 @@ impl DictationManager {
 
     pub fn cancel(&self) {
         self.next_generation();
+        self.bump_epoch();
+        self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
         self.stop();
         (self.sink)(UiEvent::Dictation(DictationEvent::Cancelled));
+    }
+
+    pub fn hands_free(&self) -> bool {
+        *self.hands_free.lock().unwrap()
+    }
+
+    fn set_hands_free(&self, on: bool) {
+        let mut flag = self.hands_free.lock().unwrap();
+        if *flag != on {
+            *flag = on;
+            (self.sink)(UiEvent::Dictation(DictationEvent::HandsFree { on }));
+        }
+    }
+
+    /// The app the user was in when the turn started. Recorded off the UI
+    /// thread by the view; empty until the lookup lands.
+    pub fn set_target(&self, app: String) {
+        *self.target.lock().unwrap() = app;
+    }
+
+    pub fn target(&self) -> String {
+        self.target.lock().unwrap().clone()
+    }
+
+    fn epoch(&self) -> u64 {
+        *self.stop_epoch.lock().unwrap()
+    }
+
+    fn bump_epoch(&self) -> u64 {
+        let mut epoch = self.stop_epoch.lock().unwrap();
+        *epoch += 1;
+        *epoch
+    }
+
+    /// Hotkey down. Hold starts a turn; a second press on a live hold turn
+    /// upgrades it to hands-free; hands-free finishes on the next press.
+    pub fn press(self: &Arc<Self>) {
+        match press_gesture(self.phase(), self.hands_free()) {
+            Gesture::StartHold => {
+                self.set_hands_free(false);
+                self.start();
+            }
+            Gesture::UpgradeHandsFree => {
+                // Spend the pending stop from the release that just happened.
+                self.bump_epoch();
+                self.set_hands_free(true);
+            }
+            Gesture::Stop | Gesture::Finish => self.stop_now(),
+            _ => {}
+        }
+    }
+
+    /// Hotkey up. The stop is deferred by `DOUBLE_PRESS_MS` so a second press
+    /// can keep the turn alive instead of losing the first words.
+    pub fn release(self: &Arc<Self>) {
+        if release_gesture(self.phase(), self.hands_free()) != Gesture::Stop {
+            return;
+        }
+        let epoch = self.bump_epoch();
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(DOUBLE_PRESS_MS));
+            if this.epoch() != epoch {
+                return;
+            }
+            this.stop_now();
+        });
+    }
+
+    /// Tray "Dictate" / a click on the mic: no key is held, so it starts
+    /// hands-free and the same verb finishes a live turn.
+    pub fn toggle(self: &Arc<Self>) {
+        match toggle_gesture(self.phase(), self.hands_free()) {
+            Gesture::StartHandsFree => {
+                self.set_hands_free(true);
+                self.start();
+            }
+            Gesture::Finish => self.stop_now(),
+            _ => {}
+        }
+    }
+
+    /// The pill's ✓ while a turn is live: stop and let the final paste.
+    pub fn finish(self: &Arc<Self>) {
+        if self.phase() == TurnPhase::Listening {
+            self.stop_now();
+        }
+    }
+
+    fn stop_now(self: &Arc<Self>) {
+        self.set_hands_free(false);
+        let epoch = self.bump_epoch();
+        self.stop();
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(FINAL_TIMEOUT_MS));
+            this.time_out(epoch);
+        });
+    }
+
+    /// A stopped turn whose transcript never arrived is over, not listening.
+    fn time_out(&self, epoch: u64) {
+        if self.epoch() != epoch || self.phase() != TurnPhase::Listening {
+            return;
+        }
+        *self.phase.lock().unwrap() = TurnPhase::Idle;
+        (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
+            message: "The desktop never sent a transcript — try again.".to_string(),
+        }));
     }
 
     pub fn is_current(&self, generation: u64) -> bool {
@@ -252,19 +384,39 @@ pub fn history_text(raw: &str, polished: &str) -> String {
     }
 }
 
-/// Thin handle the view owns. The manager lives behind `Arc`; the view calls
-/// these four verbs and renders what the sink sends back.
-pub struct DictationHandle {
-    pub manager: Arc<DictationManager>,
+/// One gesture's intent, decided from the phase and the hands-free flag
+/// alone. Pure, so the state machine is testable without a microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gesture {
+    StartHold,
+    StartHandsFree,
+    UpgradeHandsFree,
+    Stop,
+    Finish,
+    Ignore,
 }
 
-impl DictationHandle {
-    pub fn start(&self) {
-        self.manager.start();
+pub fn press_gesture(phase: TurnPhase, hands_free: bool) -> Gesture {
+    match phase {
+        TurnPhase::Idle | TurnPhase::Done => Gesture::StartHold,
+        TurnPhase::Listening if hands_free => Gesture::Stop,
+        TurnPhase::Listening => Gesture::UpgradeHandsFree,
+        TurnPhase::Polishing => Gesture::Ignore,
     }
+}
 
-    pub fn cancel(&self) {
-        self.manager.cancel();
+pub fn release_gesture(phase: TurnPhase, hands_free: bool) -> Gesture {
+    match phase {
+        TurnPhase::Listening if !hands_free => Gesture::Stop,
+        _ => Gesture::Ignore,
+    }
+}
+
+pub fn toggle_gesture(phase: TurnPhase, _hands_free: bool) -> Gesture {
+    match phase {
+        TurnPhase::Idle | TurnPhase::Done => Gesture::StartHandsFree,
+        TurnPhase::Listening => Gesture::Finish,
+        TurnPhase::Polishing => Gesture::Ignore,
     }
 }
 
@@ -294,6 +446,49 @@ mod tests {
         let second = manager.next_generation();
         assert!(!manager.is_current(first));
         assert!(manager.is_current(second));
+    }
+
+    #[test]
+    fn a_press_starts_a_hold_and_a_release_stops_it() {
+        assert_eq!(press_gesture(TurnPhase::Idle, false), Gesture::StartHold);
+        assert_eq!(release_gesture(TurnPhase::Listening, false), Gesture::Stop);
+    }
+
+    #[test]
+    fn a_second_press_on_a_hold_upgrades_it() {
+        assert_eq!(
+            press_gesture(TurnPhase::Listening, false),
+            Gesture::UpgradeHandsFree
+        );
+    }
+
+    #[test]
+    fn a_release_in_hands_free_mode_keeps_recording() {
+        assert_eq!(release_gesture(TurnPhase::Listening, true), Gesture::Ignore);
+    }
+
+    #[test]
+    fn a_press_finishes_a_hands_free_turn() {
+        assert_eq!(press_gesture(TurnPhase::Listening, true), Gesture::Stop);
+    }
+
+    #[test]
+    fn a_tray_click_starts_hands_free_and_finishes_a_live_turn() {
+        assert_eq!(
+            toggle_gesture(TurnPhase::Idle, false),
+            Gesture::StartHandsFree
+        );
+        assert_eq!(toggle_gesture(TurnPhase::Listening, false), Gesture::Finish);
+        assert_eq!(toggle_gesture(TurnPhase::Polishing, true), Gesture::Ignore);
+    }
+
+    #[test]
+    fn nothing_happens_while_the_brain_works() {
+        assert_eq!(press_gesture(TurnPhase::Polishing, false), Gesture::Ignore);
+        assert_eq!(
+            release_gesture(TurnPhase::Polishing, false),
+            Gesture::Ignore
+        );
     }
 
     #[test]
