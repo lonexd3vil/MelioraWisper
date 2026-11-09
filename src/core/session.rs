@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::bridge::{find_discovery, Bridge, BridgeError, Discovery, Health, PROTOCOL};
-use crate::core::{EventSink, LevelFrame, SessionState, UiEvent};
+use crate::core::{runtime, EventSink, LevelFrame, SessionState, UiEvent};
 
 const EXTENSION_ID: &str = "meliora-wisper";
 const EXTENSION_BUILD: &str = "meliora-wisper-0.1.0";
@@ -32,9 +32,9 @@ impl ExtensionSession {
     }
 
     pub fn start(self: Arc<Self>) {
-        tokio::spawn(async move {
-            self.supervise().await;
-        });
+        // Never `tokio::spawn` here: there is no Tokio runtime on GPUI's
+        // main thread, and spawning against none aborts the process.
+        runtime().spawn(async move { self.supervise().await });
     }
 
     async fn supervise(&self) {
