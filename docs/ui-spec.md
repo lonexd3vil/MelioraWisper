@@ -144,6 +144,13 @@ for a paste that just landed.
 
 ## 7. Data boundary
 
+The microphone is the desktop's, so its permission is checked there: every ten
+seconds while the session is up the core reads `micPermission` from
+`GET /v1/voice/status`, and on the first check that is not `granted` it sends
+the desktop's own `requestMicPermission` command — the OS dialog names Meliora,
+not the pill, because only the desktop can raise it. A `denied` answer gets one
+notice ("Allow Meliora the microphone"); the pill does not repeat it.
+
 `src/core` produces `UiEvent` values over an `EventSink`: session state,
 level frames, interim/final turns, shell verbs. The view never calls the
 desktop directly and never sees the token. Insertion runs in the view because
