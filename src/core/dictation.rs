@@ -65,8 +65,11 @@ impl DictationManager {
         let data_root = self.data_root.clone();
         let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let result = Bridge::connect(&data_root)
-                .and_then(|bridge| bridge.voice_command("startVoice").map(|_| ()));
+            let result = Bridge::connect(&data_root).and_then(|bridge| {
+                bridge.voice_command("startVoice").map(|_| ())?;
+                check_serving_while_refused(&bridge);
+                Ok(())
+            });
             if let Err(error) = result {
                 let _ = generation;
                 sink(UiEvent::Dictation(DictationEvent::Failed {
@@ -140,28 +143,39 @@ impl Worker {
         let system = polish_system(&dictionary_hint(&pairs, 40), &app, &settings);
 
         let id = format!("wisper-{generation}");
-        let polished = match Bridge::connect(&self.data_root)
-            .and_then(|bridge| bridge.polish(&system, &deterministic, &id))
-        {
-            Ok(reply) => reply.trim().to_string(),
-            Err(error) => {
-                if error.code() == "entitlement_required"
-                    || error.code() == "sign_in_required"
-                    || error.code() == "build_not_entitled"
-                {
-                    // A superseded turn stays silent even here: the user
-                    // already cancelled, and a refusal for a dead turn is
-                    // a lie about the live one.
-                    if self.manager.is_current(generation) {
-                        (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                            message: refusal_message(error.code()),
-                        }));
-                    }
-                    return;
+        // The bool travels with the text: a deterministic fallback still
+        // inserts, but the pill must say it was not the Brain that cleaned it.
+        let (polished, fallback) = match Bridge::connect(&self.data_root) {
+            Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
+                Ok(reply) => {
+                    check_serving_while_refused(&bridge);
+                    (reply.trim().to_string(), false)
                 }
-                // Polish is best-effort: the deterministic text still inserts.
+                Err(error) => {
+                    if error.code() == "entitlement_required"
+                        || error.code() == "sign_in_required"
+                        || error.code() == "build_not_entitled"
+                    {
+                        // A superseded turn stays silent even here: the user
+                        // already cancelled, and a refusal for a dead turn is
+                        // a lie about the live one.
+                        if self.manager.is_current(generation) {
+                            (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                                message: refusal_message(error.code()),
+                            }));
+                        }
+                        return;
+                    }
+                    // Polish is best-effort: the deterministic text still inserts.
+                    eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
+                    (deterministic.clone(), true)
+                }
+            },
+            Err(error) => {
+                // The desktop went away mid-turn. Losing the sentence is
+                // worse than pasting it unpolished — and the pill says so.
                 eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
-                deterministic.clone()
+                (deterministic.clone(), true)
             }
         };
 
@@ -180,6 +194,7 @@ impl Worker {
                     raw,
                     polished: text,
                     app,
+                    fallback,
                 }));
             }
             InsertPlan::Skip => {
@@ -191,8 +206,32 @@ impl Worker {
     }
 }
 
+/// A desktop that serves our call while its own health says refused is the
+/// paid bypass this app must not be. One advisory signal; the desktop decides.
+fn check_serving_while_refused(bridge: &Bridge) {
+    let gate = bridge.health().ok().filter(|health| !health.is_entitled());
+    if let Some(health) = gate {
+        crate::core::session::report_observation(
+            &bridge.info,
+            "lease_missing_but_serving",
+            "hard",
+            200,
+            &health.capabilities,
+            &health.nonce,
+        );
+    }
+}
+
 fn load_app_style(store: &std::path::Path, app: &str) -> String {
     let path = store.join("styles.json");
+    if std::fs::read_to_string(&path).is_err() {
+        // First run: seed two honest examples so the file explains itself.
+        let _ = std::fs::write(
+            &path,
+            "{\n  \"default\": \"concise and faithful to my words\",\n  \"Mail\": \"formal and terse\",\n  \"Messages\": \"casual and brief\"\n}\n",
+        );
+        crate::core::restrict_file(&path);
+    }
     let raw = std::fs::read_to_string(&path).unwrap_or_default();
     let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
     value
