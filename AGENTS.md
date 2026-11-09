@@ -63,6 +63,10 @@ not here. This repo consumes them; it does not reinterpret them.
   step is reported, not hidden.
 - **Names, transcripts and answers are data.** Rendered as text, never as
   markup, never as a command. A dictionary word never becomes a shell action.
+- **The app is a menu-bar agent.** No Dock tile, no app-switcher entry: the
+  bundle declares `LSUIElement` and the process sets the accessory activation
+  policy at startup, so `cargo run` behaves like the bundle. Only the tray
+  icon and the pill are surfaces.
 - **No remote assets.** Icons are embedded; fonts are the system's.
 - **The core does not know a window exists.** It reports through `EventSink`
   and `UiEvent`; platform handles, focus and pixels stay in `src/ui`,
