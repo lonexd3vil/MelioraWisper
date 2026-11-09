@@ -148,11 +148,17 @@ fn main() {
             cx.spawn(async move |cx| {
                 while let Some(event) = receiver.recv().await {
                     // A committed final carries the frontmost app with it so
-                    // the polish prompt can apply per-app style. The socket
-                    // never blocks on this: `on_final` only spawns a worker.
+                    // the polish prompt can apply per-app style. The lookup
+                    // shells out to the OS (osascript, PowerShell), so it runs
+                    // on a worker thread — the socket pump never blocks on it
+                    // and `on_final` only spawns the polish worker.
                     if let UiEvent::Dictation(DictationEvent::Polishing { raw }) = &event {
-                        let app = host::frontmost_app();
-                        pump_dictation.on_final(raw.clone(), app);
+                        let raw = raw.clone();
+                        let manager = pump_dictation.clone();
+                        std::thread::spawn(move || {
+                            let app = host::frontmost_app();
+                            manager.on_final(raw, app);
+                        });
                     }
                     match event {
                         UiEvent::Shell(ShellEvent::Summon) => {
