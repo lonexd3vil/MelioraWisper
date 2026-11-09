@@ -10,13 +10,19 @@ painted card have to agree. They live in `src/ui/mod.rs` (`WINDOW_W`,
 | | Pill | Settings |
 |---|---|---|
 | Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
-| Card | 112 × 28 rest · 248 × 36 hover · 288 × 52 recording | 560 × 620, radius 18 |
-| Placement | bottom centre, 18pt above the display's bottom edge | centred on the primary display |
-| Kind | `Normal`, no titlebar, movable, not resizable | `Normal`, no titlebar, movable |
+| Card | 112 × 28 rest · 248 × 36 hover · 288 × 52 recording · 288 × 60 notice | 560 × 620, radius 18 |
+| Placement | bottom centre, 128pt above the display's bottom edge | centred on the primary display |
+| Kind | `PopUp` — a floating panel above normal windows | `Normal`, no titlebar, movable |
 
 The pill never grows into a panel. Settings and History are a second window
 (`src/ui/settings.rs`) that closes on its own; the pill is unchanged while it
-is open. The pill's window never resizes: the card grows and shrinks inside a
+is open.
+
+The 128pt clearance is not decoration. A card sitting on the display's bottom
+edge is drawn **behind the Dock**: the Dock's window owns a higher level, so
+the first build that placed the pill at the very bottom was invisible in a
+screenshot while its window reported `alpha = 1`. The pill is a `PopUp`
+window (floating level) so it also stays above the focused app's window. The pill's window never resizes: the card grows and shrinks inside a
 fixed transparent frame, bottom-centred, so no native edge moves on hover and
 the notch cannot drift or jitter.
 
@@ -45,9 +51,9 @@ cost of never moving a native edge, and the reason the frame is kept small.
 | State | Size | Contents |
 |---|---|---|
 | Rest | 112 × 28 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
-| Hover | 248 × 36 | mic · clock · gear buttons, then the hovered option's name (or the hotkey chord when none is hovered) |
+| Hover | 248 × 36 | mic · clock · sliders buttons, then the hovered option's name (or the hotkey chord when none is hovered) |
 | Recording | 288 × 52 | state dot, nine mint level bars, spacer, ✓ and ✕ |
-| Notice | 248 × 36 | one line: ✓ in mint / ✕ in red, then the sentence, truncated |
+| Notice | 288 × 60 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
 Hover is tracked on the whole 300 × 64 frame, not on the card, so growing the
 card under the cursor cannot make it flicker. Hovering an option tints it and
@@ -55,13 +61,16 @@ names it; clicking it does the thing:
 
 - **mic** — start hands-free recording (or finish a live turn).
 - **clock** — open Settings on the History tab.
-- **gear** — open Settings on the General tab.
+- **sliders** — open Settings on the General tab. (Sliders, not a gear: a
+  toothed ring collapses into a sunburst at 15pt.)
 
 The waveform is nine bars built from the desktop's own `voiceLevel` bands and
-`rms` (no audio reaches this app). The dot left of the bars is mint while the
-desktop reports speech or while the turn is hands-free, grey otherwise. While
-polishing the bars settle to a flat dim row: the mic is closed and the pill
-says so.
+`rms` (no audio reaches this app). With no meter frames yet — the mic still
+opening, or the desktop's gate closed — the bars hold a resting arc, so the
+pill reads as a waveform instead of a row of dots. The dot left of the bars is
+mint while the desktop reports speech or while the turn is hands-free, grey
+otherwise. While polishing the bars settle to a flat dim row: the mic is
+closed and the pill says so.
 
 ## 4. Gestures
 
