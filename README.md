@@ -13,15 +13,16 @@ and speaks.
 > **Status: the end-to-end loop works.** Discovery, the health gate, the voice
 > session, interim/final transcripts, Brain polish, dictionary + per-app
 > style + snippets, clipboard insertion with clipboard history, dictation
-> history and the risk signal are all wired to the real contract shapes. The pill renders live levels and the
-> transcript; a human on macOS still needs to accept the mic prompt, press the
-> hotkey in a real app, and watch the paste land.
+> history and the risk signal are all wired to the real contract shapes. The
+> pill is a notch: 112 × 28 at rest, options on hover, a 288 × 52 waveform
+> capsule with ✓ and ✕ while recording. A human on macOS still needs to accept
+> the mic prompt, press the hotkey in a real app, and watch the paste land.
 
 Wispr Flow parity, in Meliora terms:
 
 | Flow does | Wispr does |
 |---|---|
-| Speak into any app | Hold **Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY`); paste into the focused field via clipboard save → copy → Cmd/Ctrl+V, dictation stays on the clipboard |
+| Speak into any app | Hold **Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY`), or tap it twice to keep recording hands-free; ✓ pastes into the focused field and keeps the text on the clipboard, ✕ discards |
 | Cleans up while you speak | Interim text on the pill; final transcript polished by the desktop Brain (`POST /v1/inference/chat`): filler removed, punctuation, casing, numbers formatted |
 | Spells names right | Personal dictionary (`dictionary.json`) applied before polish and sent as context, so `Liora`, `Unravler`, `Meliora` survive transcription |
 | 100+ languages, whisper mode | Asks the desktop's own transcriber: whatever the desktop's voice session hears is what Wispr shows; no second language list is invented here |
@@ -35,16 +36,21 @@ Wispr Flow parity, in Meliora terms:
 cargo run
 ```
 
+The pill sits as a notch just above the Dock. Hover it and the three options
+appear — dictate, history, settings — each named as you hover it.
+
 Press and **hold Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` /
 `alt+space` / `cmd+shift+space`) to dictate; **release to polish + auto-paste**
-into the focused app. `Esc` cancels, `Enter` retries a paste that failed,
-`⌘,` opens Settings, `⌘H` opens History. A tray click toggles instead (no
-release edge): click Dictate to start, click again — or `Esc` — to stop.
+into the focused app. **Tap twice** — press, release, press again within 260ms —
+and the mic stays open with the key up, hands-free; ✓ then pastes, ✕ discards.
+A tray click (or the mic option on the hovered pill) starts hands-free too.
+`Esc` discards, `Enter` retries a paste that failed, `⌘,` opens Settings,
+`⌘H` opens History. Settings and History are **their own window** — the pill
+never becomes a panel.
 
 | Env | Effect |
 |---|---|
 | `MELIORA_WISPR_HOTKEY=alt+space` | override the summon chord for one run |
-| `MELIORA_WISPR_PIN=1` | do not hide when the pill loses focus |
 | `MELIORA_EXTENSIONS_LOCKFILE=/path/to/meliora-extensions.json` | use one explicit desktop discovery file |
 
 ### Build a bundle
@@ -105,8 +111,10 @@ Layout
 ```
 src/main.rs          builds the core, opens the pill, pumps core → view events
 src/host.rs          hotkey, tray, clipboard save/copy, paste keystroke
-src/ui/mod.rs        theme + WisprApp (pill / transcript / history / settings)
-src/ui/icons.rs      embedded SVG glyphs (mic, check, history, gear)
+src/ui/mod.rs        theme + WisperApp (the notch pill)
+src/ui/settings.rs   the separate Settings / History window
+src/ui/glyph.rs      SVG → bitmap rasterizer + glyph cache
+src/ui/icons.rs      embedded SVG glyphs (mic, check, x, clock, gear)
 src/core/mod.rs      EventSink / UiEvent, data_root / store_dir
 src/core/bridge.rs   discovery + pid check + health gate + voice/inference calls
 src/core/session.rs  single event socket, hello frame, risk signal
