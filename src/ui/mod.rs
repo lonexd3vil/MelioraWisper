@@ -48,6 +48,11 @@ pub const REST: (f32, f32) = (112., 28.);
 pub const HOVER: (f32, f32) = (248., 36.);
 pub const LIVE: (f32, f32) = (288., 52.);
 
+/// How far above the display's bottom edge the pill floats. A docked pill is
+/// drawn behind the Dock's own window (the Dock sits at a higher window
+/// level), so the notch has to clear a full Dock plus its magnification.
+pub const CLEARANCE: f32 = 128.;
+
 const INK: u32 = 0xf1f2f7;
 const INK_3: u32 = 0x858994;
 const MINT: u32 = 0x8fe3c6;
