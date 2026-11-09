@@ -36,8 +36,10 @@ Wispr Flow parity, in Meliora terms:
 cargo run
 ```
 
-The pill sits as a notch just above the Dock. Hover it and the three options
-appear — dictate, history, settings — each named as you hover it.
+The pill floats as a notch above the Dock (a 128pt clearance: sitting on the
+bottom edge hides it behind the Dock, which owns a higher window level). Hover
+it and the three options appear — dictate, history, settings — each named as
+you hover it.
 
 Press and **hold Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` /
 `alt+space` / `cmd+shift+space`) to dictate; **release to polish + auto-paste**
@@ -114,7 +116,7 @@ src/host.rs          hotkey, tray, clipboard save/copy, paste keystroke
 src/ui/mod.rs        theme + WisperApp (the notch pill)
 src/ui/settings.rs   the separate Settings / History window
 src/ui/glyph.rs      SVG → bitmap rasterizer + glyph cache
-src/ui/icons.rs      embedded SVG glyphs (mic, check, x, clock, gear)
+src/ui/icons.rs      embedded SVG glyphs (mic, check, x, clock, sliders)
 src/core/mod.rs      EventSink / UiEvent, data_root / store_dir
 src/core/bridge.rs   discovery + pid check + health gate + voice/inference calls
 src/core/session.rs  single event socket, hello frame, risk signal
