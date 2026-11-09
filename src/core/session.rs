@@ -228,10 +228,36 @@ fn health_blocking(info: &Discovery) -> Result<Health, BridgeError> {
         .map_err(|_| BridgeError::Malformed("Meliora Desktop's answer could not be read.".into()))
 }
 
-/// One best-effort advisory signal per refusal reason. Nonce-bound,
-/// evidence-only (status + capabilities — never transcripts, paths or audio),
-/// and deduplicated so a health-only gate does not become a report loop. The
-/// desktop may ignore it; that is a feature.
+/// One best-effort advisory observation, on a worker thread so the caller
+/// never blocks on it. Nonce-bound, evidence-only (status + capabilities —
+/// never transcripts, paths or audio). The desktop may ignore it; that is a
+/// feature.
+pub fn report_observation(
+    info: &Discovery,
+    signal: &str,
+    severity: &str,
+    status: u16,
+    capabilities: &[String],
+    nonce: &str,
+) {
+    let body = risk_signal(
+        EXTENSION_BUILD,
+        signal,
+        severity,
+        nonce,
+        status,
+        capabilities,
+    );
+    let info = info.clone();
+    std::thread::spawn(move || {
+        if let Ok(bridge) = Bridge::with_info(info) {
+            let _ = bridge.report_risk(&body);
+        }
+    });
+}
+
+/// One advisory signal per refusal reason, deduplicated so a health-only
+/// gate does not become a report loop.
 static LAST_RISK: Mutex<Option<String>> = Mutex::new(None);
 
 fn maybe_report_risk(info: &Discovery, health: &Health) {
@@ -244,20 +270,14 @@ fn maybe_report_risk(info: &Discovery, health: &Health) {
     }
     *last = Some(reason.clone());
     drop(last);
-    let signal = risk_signal(
-        EXTENSION_BUILD,
+    report_observation(
+        info,
         "health_only_while_listening",
         "warn",
-        &health.nonce,
         200,
         &health.capabilities,
+        &health.nonce,
     );
-    let info = info.clone();
-    std::thread::spawn(move || {
-        if let Ok(bridge) = Bridge::with_info(info) {
-            let _ = bridge.report_risk(&signal);
-        }
-    });
 }
 
 /// Build the `POST /v1/risk` body. Pure so the redaction rule is testable: no
