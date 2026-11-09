@@ -48,20 +48,24 @@ not here. This repo consumes them; it does not reinterpret them.
 - **The token stays in Rust.** It is read from `meliora-extensions.json`,
   held in `core`, and never enters a view, a log, a history file or an error
   string. A `Debug` that prints it fails review.
-- **The window is the card.** GPUI's blurred window is the material; the
-  native content view is rounded to the card radius so the blur never shows a
-  square corner. Pill 440 × 96, panel 440 × 392, seam 10, radius 48. The drawn
-  radius is the visible edge, rimmed by the 1pt hairline.
+- **The pill is a notch, not a panel.** One fixed 300 × 64 transparent window,
+  bottom-centre, with a capsule card inside it: 112 × 28 at rest, 248 × 36 on
+  hover (dictate · history · settings), 288 × 52 while recording (waveform +
+  ✓/✕). No native edge ever moves on hover. Settings and History are their own
+  window (`src/ui/settings.rs`), never a mode of the pill.
+- **Icons are rasterized, not `svg()`.** The `svg()` element paints nothing on
+  this GPUI build; `src/ui/glyph.rs` turns the embedded SVG into a bitmap at
+  3× and caches it per (glyph, tint, size).
 - **Insertion is explicit and reversible.** A paste happens only after a
-  committed final transcript plus an explicit user gesture (release, Enter, or
-  Insert). The clipboard is saved before; the dictation stays on it after,
+  committed final transcript plus an explicit user gesture (release, ✓, or
+  Enter). The clipboard is saved before; the dictation stays on it after,
   and the displaced text is kept in the visible clipboard history; a failed
   step is reported, not hidden.
 - **Names, transcripts and answers are data.** Rendered as text, never as
   markup, never as a command. A dictionary word never becomes a shell action.
 - **No remote assets.** Icons are embedded; fonts are the system's.
 - **The core does not know a window exists.** It reports through `EventSink`
-  and `UiEvent`; platform handles, focus and pixels stay in `src/ui` and
+  and `UiEvent`; platform handles, focus and pixels stay in `src/ui`,
   `src/host.rs`.
 
 ## Honest verification
