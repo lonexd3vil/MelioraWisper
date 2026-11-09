@@ -29,11 +29,11 @@ fn receiver(events: EventSink) {
                 let receiver = GlobalHotKeyEvent::receiver();
                 while let Ok(event) = receiver.recv() {
                     // Hold-to-talk, like the product this mimics: pressing
-                    // opens the mic, releasing closes it. A click on the tray
-                    // item only summons; there is no release, so the turn
-                    // ends on silence, Enter or Esc instead.
+                    // opens the mic, releasing closes it — and a quick second
+                    // press keeps it open (hands-free). A tray click has no
+                    // key held, so it toggles instead.
                     match event.state {
-                        HotKeyState::Pressed => events(UiEvent::Shell(ShellEvent::Summon)),
+                        HotKeyState::Pressed => events(UiEvent::Shell(ShellEvent::Press)),
                         HotKeyState::Released => events(UiEvent::Shell(ShellEvent::Release)),
                     }
                 }
@@ -106,7 +106,7 @@ pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
             let receiver = MenuEvent::receiver();
             while let Ok(event) = receiver.recv() {
                 let command = if event.id == dictate_id {
-                    Some(ShellEvent::Summon)
+                    Some(ShellEvent::Toggle)
                 } else if event.id == history_id {
                     Some(ShellEvent::ShowHistory)
                 } else if event.id == settings_id {
@@ -127,14 +127,6 @@ pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
 
     std::mem::forget(tray);
     true
-}
-
-/// `MELIORA_WISPR_PIN=1` keeps the pill up when it loses focus, for
-/// screenshots and devtools sessions.
-pub fn pinned() -> bool {
-    std::env::var("MELIORA_WISPR_PIN")
-        .map(|value| value == "1")
-        .unwrap_or(false)
 }
 
 /// Undo `cx.hide()` so a summon can actually show the pill again.
@@ -181,40 +173,38 @@ pub fn remove_window_shadow() {
 #[cfg(not(target_os = "macos"))]
 pub fn remove_window_shadow() {}
 
-/// Round the native content view so the blur is clipped to the card radius.
-#[cfg(target_os = "macos")]
-pub fn round_window_corners(radius: f32) {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let windows: *mut AnyObject = msg_send![app, windows];
-        if windows.is_null() {
-            return;
-        }
-        let count: usize = msg_send![windows, count];
-        for index in 0..count {
-            let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
-            if window.is_null() {
-                continue;
-            }
-            let view: *mut AnyObject = msg_send![window, contentView];
-            if view.is_null() {
-                continue;
-            }
-            let _: () = msg_send![view, setWantsLayer: true];
-            let layer: *mut AnyObject = msg_send![view, layer];
-            if layer.is_null() {
-                continue;
-            }
-            let _: () = msg_send![layer, setCornerRadius: radius as f64];
-            let _: () = msg_send![layer, setMasksToBounds: true];
-        }
+/// Bring the app that was focused when the turn began back to the front.
+///
+/// A click on ✓ moves focus to the pill, and the paste keystroke follows
+/// focus — so committing from a button has to give the target app its focus
+/// back first. A name that looks like Wisper itself is refused: activating
+/// our own window would paste the dictation into the pill.
+pub fn activate_app(app: &str) {
+    let name = app.trim();
+    if name.is_empty() || name.to_ascii_lowercase().contains("wisper") {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!("tell application \"{}\" to activate", name.replace('"', ""));
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // AppActivate matches a window title, so a process name is a
+        // best-effort match. Empty on failure, never a wrong keystroke: the
+        // paste still lands wherever focus already is.
+        let script = format!(
+            "(New-Object -ComObject WScript.Shell).AppActivate('{}')",
+            name.replace('\'', "")
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output();
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-pub fn round_window_corners(_radius: f32) {}
 
 /// A template glyph for the menu bar: a mic capsule drawn as alpha coverage.
 /// The bundle icon cannot be used here: as a template image the system
