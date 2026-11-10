@@ -393,6 +393,12 @@ impl DictationManager {
         if self.epoch() != epoch || self.phase() != TurnPhase::Listening {
             return;
         }
+        // The turn gave up, so the capture has to go with it. Leaving the
+        // stream open would leave the recorder busy with a turn nobody is
+        // listening to, and the next start would meet "a recording is already
+        // in progress" with an orphan microphone still open.
+        let _ = self.recorder.stop();
+        self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
         (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
             message: "The desktop never sent a transcript — try again.".to_string(),
