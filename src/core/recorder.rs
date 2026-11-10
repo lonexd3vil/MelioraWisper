@@ -51,13 +51,20 @@ impl LocalRecorder {
     /// Opens the default input device and starts collecting samples. Returns
     /// only once the stream is actually playing, so a refused permission is a
     /// start error rather than an empty transcript later.
+    ///
+    /// Only one capture is ever live: a start that arrives while the previous
+    /// capture is still winding down (a stop that was in flight when a new turn
+    /// began) destroys the old stream and takes over, instead of refusing. The
+    /// old instance is stopped and joined before the new one opens, so the
+    /// microphone never holds two streams and the new turn is the focused one.
     pub fn start(&self) -> Result<(), String> {
         let mut active = self
             .active
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if active.is_some() {
-            return Err("A recording is already in progress.".into());
+        if let Some(previous) = active.take() {
+            let _ = previous.stop.send(());
+            let _ = previous.join.join();
         }
         let (stop_tx, stop_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
