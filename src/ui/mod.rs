@@ -111,6 +111,22 @@ pub fn pill_top(display_bottom: Pixels, dock: Pixels) -> Pixels {
 /// frozen one.
 const RESTING: [f32; 9] = [0.14, 0.33, 0.57, 0.81, 1.0, 0.81, 0.57, 0.33, 0.14];
 
+/// The column each bar is drawn in. A bar is mirrored about that column's
+/// middle line — it grows equally up and down, the way a waveform does — and
+/// the space above and below is what a peak cap needs.
+const WAVE_COLUMN: f32 = 26.;
+/// The shortest bar, and how much height full scale adds to it. The mirroring
+/// and the caps both read from these, so a tall voice still leaves the column
+/// its cap room.
+const BAR_MIN: f32 = 3.;
+const BAR_SPAN: f32 = 13.;
+const CAP_HEIGHT: f32 = 1.5;
+const CAP_GAP: f32 = 1.6;
+/// How long a peak cap stays put after a bar falls under it, then how fast it
+/// falls once the hold expires.
+const PEAK_HOLD_SECONDS: f32 = 0.45;
+const PEAK_FALL_SECONDS: f32 = 0.55;
+
 const INK: u32 = 0xf1f2f7;
 const INK_3: u32 = 0x858994;
 const MINT: u32 = 0x8fe3c6;
@@ -193,8 +209,10 @@ pub struct WisperApp {
     rms: f32,
     is_speaking: bool,
     /// The nine bar levels as drawn, eased toward the meter's shape every
-    /// frame.
+    /// frame, and the peak each bar has reached, with the hold left on it.
     bars: [f32; 9],
+    peaks: [f32; 9],
+    peak_holds: [f32; 9],
     /// When the bars last advanced, and the processing pulse's phase.
     bars_at: Option<Instant>,
     pulse: f32,
@@ -249,6 +267,8 @@ impl WisperApp {
             rms: 0.0,
             is_speaking: false,
             bars: RESTING,
+            peaks: [0.0; 9],
+            peak_holds: [0.0; 9],
             bars_at: None,
             pulse: 0.0,
             heard_at: None,
@@ -722,6 +742,11 @@ impl WisperApp {
                 self.polished.clear();
                 self.pasted = false;
                 self.notice = None;
+                // A new turn starts with no history: a peak cap held over from
+                // the last dictation would claim a loudness this one has not
+                // reached yet.
+                self.peaks = [0.0; 9];
+                self.peak_holds = [0.0; 9];
             }
             UiEvent::Dictation(DictationEvent::HandsFree { on }) => {
                 self.hands_free = on;
@@ -889,53 +914,40 @@ impl WisperApp {
             self.rms <= 0.001 && self.levels.iter().all(|level| *level <= 0.001)
         };
         let targets = wave_targets(&self.levels, self.rms, silent);
-        for (bar, target) in self.bars.iter_mut().zip(targets) {
+        for (index, target) in targets.into_iter().enumerate() {
+            let bar = &mut self.bars[index];
             let tau = if target > *bar { 0.045 } else { 0.16 };
             let step = 1.0 - (-elapsed / tau).exp();
             *bar += (target - *bar) * step;
+            let (peak, hold) = hold_peak(self.peaks[index], self.peak_holds[index], *bar, elapsed);
+            self.peaks[index] = peak;
+            self.peak_holds[index] = hold;
         }
     }
 
-    /// Nine bars, level-shaped, mint. With no meter frames yet — the desktop is
-    /// still opening the mic, or its gate is closed — the resting arc keeps the
-    /// pill reading as a waveform instead of a row of dots, and the first real
-    /// level eases it into the live shape. While polishing the wave is
-    /// mid-transcription: a slow breathing pulse says "working" rather than
-    /// freezing into a flat row, and the mic is closed so the pulse is the only
-    /// truthful motion.
+    /// Nine mirrored bars, level-shaped, mint, each under a peak cap. With no
+    /// meter frames yet — the desktop is still opening the mic, or its gate is
+    /// closed — the resting arc keeps the pill reading as a waveform instead of
+    /// a row of dots, and the first real level eases it into the live shape.
+    /// While polishing the wave is mid-transcription: a slow breathing pulse
+    /// says "working" rather than freezing into a flat row, and the mic is
+    /// closed so the pulse is the only truthful motion.
     ///
     /// The five bands are sampled at nine positions, so the row is a smooth
     /// spectrum rather than five heights repeated across it, and the drawn
     /// levels are eased in `advance_bars` rather than set straight from the
     /// last frame — a bar copied from a 60 Hz sample reads as a staircase.
     fn waveform(&self, polishing: bool) -> AnyElement {
-        let bars: Vec<AnyElement> = self
-            .bars
-            .iter()
-            .map(|bar| {
-                let level = bar.clamp(0.0, 1.0);
-                let height = if polishing {
-                    // Processing is motion: a slow sine over a base, so the row
-                    // reads as live work and not as a captured frame.
-                    5.0 + 3.0 * self.pulse.sin()
-                } else {
-                    3.0 + 18.0 * level
-                };
-                // Higher bars burn brighter: the same mint at one alpha reads
-                // as a flat block, and a loud syllable should look loud.
-                let alpha = if polishing {
-                    0x59
-                } else {
-                    0x77 + 0x55 * level as u32
-                };
-                div()
-                    .w(px(3.))
-                    .h(px(height))
-                    .rounded(px(1.5))
-                    .bg(rgba((MINT << 8) | alpha))
-                    .into_any_element()
-            })
-            .collect();
+        let bars: Vec<AnyElement> = if polishing {
+            let height = 5.0 + 3.0 * self.pulse.sin();
+            (0..self.bars.len()).map(|_| pulse_bar(height)).collect()
+        } else {
+            self.bars
+                .iter()
+                .zip(self.peaks)
+                .map(|(bar, peak)| live_bar(bar.clamp(0.0, 1.0), peak.clamp(0.0, 1.0)))
+                .collect()
+        };
         div()
             .flex()
             .items_center()
@@ -1023,6 +1035,113 @@ impl WisperApp {
             }))
             .into_any_element()
     }
+}
+
+/// A bar's drawn height, and its top and bottom edges inside the column.
+///
+/// Mirrored about the middle line: the bar grows equally up and down from it,
+/// which is what makes the row read as a waveform rather than a bar chart.
+fn bar_edges(level: f32) -> (f32, f32, f32) {
+    let height = BAR_MIN + BAR_SPAN * level.clamp(0.0, 1.0);
+    let top = (WAVE_COLUMN - height) / 2.0;
+    (height, top, top + height)
+}
+
+/// The top edge of a peak cap: a short mark at the peak's distance from the
+/// middle line, held clear of the bar itself.
+fn cap_top(peak: f32, above: bool) -> f32 {
+    let (_, top, bottom) = bar_edges(peak);
+    if above {
+        top - CAP_GAP - CAP_HEIGHT
+    } else {
+        bottom + CAP_GAP
+    }
+}
+
+/// The peak cap and its hold after one frame.
+///
+/// A bar that has just risen lifts its cap at once; the cap then sits still for
+/// [PEAK_HOLD_SECONDS] and falls slowly after that. Without the hold a fast
+/// passage leaves nothing readable, and without the fall a single loud syllable
+/// would mark the row for the rest of the turn.
+fn hold_peak(peak: f32, hold: f32, bar: f32, elapsed: f32) -> (f32, f32) {
+    if bar >= peak {
+        return (bar, PEAK_HOLD_SECONDS);
+    }
+    if hold > 0.0 {
+        return (peak, (hold - elapsed).max(0.0));
+    }
+    let step = 1.0 - (-elapsed / PEAK_FALL_SECONDS).exp();
+    let fell = peak + (bar - peak) * step;
+    (fell.max(bar), 0.0)
+}
+
+/// The mint a bar is filled with: brightest at its top, so the row reads as
+/// lit rather than painted, and dimmer with each level, so a loud syllable
+/// outshines a quiet one without changing hue.
+fn bar_fill(alpha: u32) -> gpui::Background {
+    linear_gradient(
+        180.,
+        linear_color_stop(rgba((0xa9f0d6 << 8) | alpha), 0.),
+        linear_color_stop(rgba((0x4f9e83 << 8) | alpha), 1.),
+    )
+}
+
+/// One bar of the live waveform, in its own column: the mirrored bar, and the
+/// peak cap above and below it when the peak still stands clear of the bar.
+fn live_bar(level: f32, peak: f32) -> AnyElement {
+    let (height, top, _) = bar_edges(level);
+    let alpha = 0x77 + (0x55 as f32 * level.clamp(0.0, 1.0)) as u32;
+    let mut column = div().relative().w(px(3.)).h(px(WAVE_COLUMN)).child(
+        div()
+            .absolute()
+            .left(px(0.))
+            .top(px(top))
+            .w(px(3.))
+            .h(px(height))
+            .rounded(px(1.5))
+            .bg(bar_fill(alpha)),
+    );
+    if peak > level + 0.06 {
+        column = column
+            .child(peak_cap(peak, true))
+            .child(peak_cap(peak, false));
+    }
+    column.into_any_element()
+}
+
+/// One peak-hold mark, above the bar or below it.
+fn peak_cap(peak: f32, above: bool) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(0.))
+        .top(px(cap_top(peak, above)))
+        .w(px(3.))
+        .h(px(CAP_HEIGHT))
+        .rounded(px(0.75))
+        .bg(rgba((MINT << 8) | 0x99))
+        .into_any_element()
+}
+
+/// One bar of the processing pulse: the same mirrored column, dim, no cap. The
+/// mic is closed while it shows, so it is the only motion the pill has.
+fn pulse_bar(height: f32) -> AnyElement {
+    let height = height.clamp(BAR_MIN, WAVE_COLUMN);
+    div()
+        .relative()
+        .w(px(3.))
+        .h(px(WAVE_COLUMN))
+        .child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px((WAVE_COLUMN - height) / 2.0))
+                .w(px(3.))
+                .h(px(height))
+                .rounded(px(1.5))
+                .bg(rgba((MINT << 8) | 0x59)),
+        )
+        .into_any_element()
 }
 
 /// The nine bar targets for one meter reading.
@@ -1230,6 +1349,39 @@ mod tests {
     fn the_capsule_never_looks_like_a_panel() {
         assert!(LIVE.1 <= 56.0);
         assert!(LIVE.0 <= 288.0);
+    }
+
+    #[test]
+    fn a_bar_and_its_peak_caps_stay_inside_the_column() {
+        for level in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let (_, top, bottom) = bar_edges(level);
+            assert!(top >= 0.0 && bottom <= WAVE_COLUMN, "{level} spilled");
+            assert!(cap_top(level, true) >= 0.0, "no room above at {level}");
+            assert!(
+                cap_top(level, false) + CAP_HEIGHT <= WAVE_COLUMN,
+                "no room below at {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bar_is_mirrored_about_the_middle_line() {
+        let (_, top, bottom) = bar_edges(1.0);
+        assert_eq!(top, WAVE_COLUMN - bottom);
+    }
+
+    #[test]
+    fn a_peak_cap_holds_then_falls_to_the_bar() {
+        let (lifted, hold) = hold_peak(0.0, 0.0, 0.8, 0.016);
+        assert_eq!(lifted, 0.8, "a rising bar lifts its cap at once");
+        assert!(hold > 0.0);
+
+        let (held, hold) = hold_peak(lifted, hold, 0.2, 0.016);
+        assert_eq!(held, lifted, "the cap does not move while it holds");
+
+        let (fallen, _) = hold_peak(held, 0.0, 0.2, 0.2);
+        assert!(fallen < held, "the cap never falls once the hold is over");
+        assert!(fallen >= 0.2, "the cap fell under the bar it marks");
     }
 
     #[test]
