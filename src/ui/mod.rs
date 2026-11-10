@@ -1,11 +1,12 @@
 //! MelioraWisper's pill, drawn by the GPU.
 //!
-//! The pill is a notch, not a panel. At rest it is a 112 × 28 capsule with one
-//! mic glyph — the size of a menu-bar notch. Hovering anywhere in its window
-//! opens it to 248 × 36 and reveals the three options (dictate, history,
-//! settings), and hovering an option names it. Dictating opens it to
-//! 288 × 52 with a live waveform and two round buttons: ✓ commits (paste into
-//! the focused field, keep the text on the clipboard), ✕ discards.
+//! The pill is a notch, not a panel. At rest it is a 64 × 18 capsule with one
+//! mic glyph — closed and quiet, so it reads as a mark rather than a banner.
+//! Hovering anywhere in its window opens it to 100 × 32 and reveals the three
+//! options (dictate, history, settings), and hovering an option names it.
+//! Dictating opens it to 168 × 38 with a live waveform and two round buttons:
+//! ✓ commits (paste into the focused field, keep the text on the clipboard),
+//! ✕ discards.
 //!
 //! The native window is one fixed 300 × 64 transparent frame and the card
 //! grows inside it, bottom-centred, so nothing resizes a native edge on hover.
@@ -29,8 +30,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     div, linear_color_stop, linear_gradient, point, px, rgba, size, AnyElement, AnyWindowHandle,
-    Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString, Styled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render, SharedString, Styled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 
 use crate::core::clipboard::ClipboardHistory;
@@ -42,7 +43,13 @@ use crate::ui::icons::Tint;
 use crate::ui::menu::TrayMenu;
 use crate::ui::settings::{SettingsApp, Tab};
 
-/// At rest: a notch. Hover: the options. Live: waveform plus ✓ and ✕.
+/// At rest: a closed notch. Hover: the options. Live: waveform plus ✓ and ✕.
+///
+/// The rest size is deliberately small: a dictate-anywhere pill is on screen
+/// whenever the desktop is, so a capsule wide enough to hold three options
+/// while they are hidden reads as a bar over the window behind it. The card is
+/// a filled capsule at every size, so shrinking it shrinks what is drawn, not
+/// just the empty space inside it.
 pub const REST: (f32, f32) = (84., 26.);
 pub const HOVER: (f32, f32) = (100., 32.);
 pub const LIVE: (f32, f32) = (168., 38.);
@@ -77,10 +84,25 @@ fn ease_out(t: f32) -> f32 {
 pub const WINDOW_W: f32 = 300.;
 pub const WINDOW_H: f32 = 64.;
 
-/// How far above the display's bottom edge the pill floats. A docked pill is
-/// drawn behind the Dock's own window (the Dock sits at a higher window
-/// level), so the notch has to clear a full Dock plus its magnification.
-pub const CLEARANCE: f32 = 128.;
+/// The gap between the top of the Dock and the bottom of the pill. Small on
+/// purpose: the pill belongs on the Dock, and a fixed clearance measured from
+/// the display's bottom edge parked it halfway up the desktop instead. It
+/// stays a gap rather than an overlap because the Dock owns a higher window
+/// level and would draw over the card.
+pub const GAP_ABOVE_DOCK: f32 = 10.;
+
+/// What to assume when the host cannot measure the Dock. Erring high keeps the
+/// pill visible: a guess that is too small puts it behind the Dock, where it is
+/// drawn (alpha 1) and invisible — the failure the first build shipped.
+pub const DOCK_FALLBACK: f32 = 96.;
+
+/// The window's top edge on a display whose bottom edge is `display_bottom` in
+/// GPUI's top-left screen space, with `dock` points of Dock at the bottom. The
+/// card is drawn at the bottom of the fixed frame, so the frame's bottom edge
+/// is the card's bottom edge.
+pub fn pill_top(display_bottom: Pixels, dock: Pixels) -> Pixels {
+    display_bottom - dock - px(GAP_ABOVE_DOCK) - px(WINDOW_H)
+}
 
 /// The waveform with no audio behind it: a still arc, tallest in the middle.
 const RESTING: [f32; 9] = [6., 10., 15., 19., 21., 19., 15., 10., 6.];
@@ -942,6 +964,22 @@ mod tests {
         assert!(REST.0 < HOVER.0 && HOVER.0 <= LIVE.0);
         assert!(REST.1 < HOVER.1 && HOVER.1 <= LIVE.1);
         assert!(LIVE.1 <= NOTICE.1);
+    }
+
+    #[test]
+    fn the_pill_sits_on_the_dock_without_touching_it() {
+        let bottom = px(900.);
+        let dock = px(60.);
+        let top = pill_top(bottom, dock);
+        // The card's bottom edge is GAP_ABOVE_DOCK above the Dock's top edge.
+        assert_eq!(top + px(WINDOW_H), bottom - dock - px(GAP_ABOVE_DOCK));
+        // And never inside the Dock band, which would draw over it.
+        assert!(top + px(WINDOW_H) <= bottom - dock);
+        // A hidden Dock leaves the pill just above the display's bottom edge.
+        assert_eq!(
+            pill_top(bottom, px(0.)) + px(WINDOW_H),
+            bottom - px(GAP_ABOVE_DOCK)
+        );
     }
 
     #[test]

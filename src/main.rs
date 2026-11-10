@@ -1,9 +1,9 @@
 //! MelioraWisper, as a native GPUI application.
 //!
 //! The window is a notch, not a panel: one fixed 300 × 64 transparent frame at
-//! the bottom of the primary display, in which the pill grows (112 × 28 at
-//! rest, 248 × 36 on hover, 288 × 52 recording). Settings and History open in
-//! their own window. The core owns the desktop bridge and the dictation turn;
+//! the bottom of the primary display, sitting just above the Dock, in which the
+//! pill grows (64 × 18 at rest, 100 × 32 on hover, 168 × 38 recording, 232 × 52
+//! for a notice). Settings and History open in their own window. The core owns the desktop bridge and the dictation turn;
 //! this file only builds the objects, opens the window and carries events from
 //! the core to the view.
 //!
@@ -90,6 +90,13 @@ fn main() {
             session.start(); // Bottom centre, clear of the Dock: the notch a dictation pill
                              // belongs in. The frame is transparent and the card draws itself,
                              // so no native corner or blur can leak past the capsule.
+                             // The Dock's own height is the only way to sit *on* the Dock rather
+                             // than a fixed distance above it: the old 128pt clearance was a
+                             // guess at a tall Dock plus its magnification, and on a normal Dock
+                             // it parked the pill halfway up the desktop. The host measures the
+                             // Dock; a host that cannot is assumed to have a tall one, because a
+                             // pill behind the Dock is drawn (alpha 1) and invisible.
+            let dock = host::dock_inset().unwrap_or(ui::DOCK_FALLBACK);
             let bounds = {
                 let display = cx.primary_display();
                 let (x, y) = display
@@ -97,12 +104,7 @@ fn main() {
                         let bounds = display.bounds();
                         (
                             bounds.origin.x + bounds.size.width / 2.0 - px(ui::WINDOW_W / 2.0),
-                            // A pill on the display's bottom edge is drawn
-                            // behind the Dock, which owns a higher window
-                            // level: it has to float above the Dock band.
-                            bounds.origin.y + bounds.size.height
-                                - px(ui::WINDOW_H)
-                                - px(ui::CLEARANCE),
+                            ui::pill_top(bounds.origin.y + bounds.size.height, px(dock)),
                         )
                     })
                     .unwrap_or((px(200.), px(600.)));

@@ -305,6 +305,84 @@ pub fn remove_window_shadow() {
 #[cfg(not(target_os = "macos"))]
 pub fn remove_window_shadow() {}
 
+/// How many points the Dock covers at the bottom of the primary display, so the
+/// pill can sit just above it instead of at a fixed distance that is wrong on
+/// every Dock but the tallest.
+///
+/// `NSScreen.visibleFrame` is the display minus the menu bar and the Dock: the
+/// Dock is the only one of those that grows from the bottom edge, so its
+/// `origin.y` *is* the Dock's height in points, and zero when the Dock is hidden
+/// or placed on a side. The first screen in `[NSScreen screens]` is the one
+/// with the menu bar, which is the display GPUI opens the pill on.
+#[cfg(target_os = "macos")]
+pub fn dock_inset() -> Option<f32> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::CGRect;
+
+    unsafe {
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return None;
+        }
+        let count: usize = msg_send![screens, count];
+        if count == 0 {
+            return None;
+        }
+        let screen: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
+        if screen.is_null() {
+            return None;
+        }
+        let visible: CGRect = msg_send![screen, visibleFrame];
+        Some(visible.origin.y.max(0.0) as f32)
+    }
+}
+
+/// The taskbar's height at the bottom of the primary display, in points.
+///
+/// The work area is what Windows leaves after the taskbar, so the taskbar is
+/// the display's height minus the work area's bottom edge. A taskbar docked to a
+/// side or top leaves the bottom edge at the screen's, which measures zero and
+/// puts the pill where it belongs: just above the display's bottom edge.
+#[cfg(target_os = "windows")]
+pub fn dock_inset() -> Option<f32> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SystemParametersInfoW, SPI_GETWORKAREA,
+    };
+
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SPI_GETWORKAREA is documented by Win32 as returning the work area, and
+    // answers 0 (false) rather than raising when there is no display yet.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut work as *mut RECT as *mut core::ffi::c_void,
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SM_CYSCREEN: the primary display's height in physical pixels.
+    let height = unsafe { GetSystemMetrics(1) };
+    let covered = f64::from((height - work.bottom).max(0));
+    let scale = (f64::from(unsafe { GetDpiForSystem() }) / 96.0).max(1.0);
+    Some((covered / scale) as f32)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn dock_inset() -> Option<f32> {
+    None
+}
+
 /// Bring the app that was focused when the turn began back to the front.
 ///
 /// A click on ✓ moves focus to the pill, and the paste keystroke follows
