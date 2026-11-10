@@ -902,6 +902,10 @@ impl SettingsApp {
             None => self.status.clone(),
         };
         let bad = self.notice.is_none() && self.status_bad;
+        // An error sentence is the only way to see what the desktop said, so
+        // it wraps to three lines instead of losing its end to an ellipsis;
+        // the reassurance line steps aside to give it the width.
+        let notice_shown = self.notice.is_some();
         div()
             .flex()
             .items_center()
@@ -915,17 +919,19 @@ impl SettingsApp {
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .truncate()
+                    .line_clamp(3)
+                    .line_height(px(14.))
                     .text_size(px(10.5))
                     .text_color(gpui::rgb(if bad { RED } else { INK_3 }))
                     .child(SharedString::from(text)),
             )
-            .child(
+            .children((!notice_shown).then(|| {
                 div()
+                    .flex_shrink_0()
                     .text_size(px(10.5))
                     .text_color(gpui::rgb(INK_3))
-                    .child(SharedString::from("Everything stays on this Mac")),
-            )
+                    .child(SharedString::from("Everything stays on this Mac"))
+            }))
             .into_any_element()
     }
 }
