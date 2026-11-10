@@ -51,7 +51,8 @@ not here. This repo consumes them; it does not reinterpret them.
   held in `core`, and never enters a view, a log, a history file or an error
   string. A `Debug` that prints it fails review.
 - **The pill is a notch, not a panel.** One fixed 300 × 64 transparent window,
-  bottom-centre, with a capsule card inside it: 84 × 26 at rest, 100 × 32 on
+  bottom-centre, sitting 10pt above the Dock's measured top edge, with a
+  capsule card inside it: 64 × 18 at rest, 100 × 32 on
   hover (dictate · history · settings), 168 × 38 while recording (waveform +
   ✓/✕), 232 × 52 for a notice. Shape changes tween over 200ms. No native edge moves on hover. The frame's margin is click-through —
   `ignoresMouseEvents` while the pointer is off the card — so a click beside
