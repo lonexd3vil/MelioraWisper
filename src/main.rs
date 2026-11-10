@@ -164,7 +164,7 @@ fn main() {
                             } else {
                                 recorded
                             };
-                            manager.on_final(raw, app);
+                            manager.on_final(raw, app, false);
                         });
                     }
                     match event {

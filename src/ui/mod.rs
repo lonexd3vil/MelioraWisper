@@ -181,6 +181,9 @@ pub struct WisperApp {
     polished: String,
     pasted: bool,
     fallback: bool,
+    /// True when this turn's words came from the chunk log rather than a
+    /// single finished-file transcription. The pill says so honestly.
+    chunked: bool,
     last_app: String,
     levels: [f32; 5],
     rms: f32,
@@ -226,6 +229,7 @@ impl WisperApp {
             polished: String::new(),
             pasted: false,
             fallback: false,
+            chunked: false,
             last_app: String::new(),
             levels: [0.0; 5],
             rms: 0.0,
@@ -695,12 +699,14 @@ impl WisperApp {
                 polished,
                 app,
                 fallback,
+                chunked,
             }) => {
                 self.interim = raw;
                 self.polished = polished;
                 self.last_app = app;
                 self.pasted = false;
                 self.fallback = fallback;
+                self.chunked = chunked;
                 // Release (or ✓) was the gesture: the polished text goes into
                 // the focused app on its own. Enter only retries a failure.
                 self.paste_current(cx);
@@ -710,7 +716,12 @@ impl WisperApp {
                 self.polished = text;
                 self.last_app.clear();
                 self.hands_free = false;
-                let mark = if self.fallback {
+                let mark = if self.chunked {
+                    // The turn's words came from the chunk log: the finished-file
+                    // answer timed out, so the honest surface is that they were
+                    // processed in chunks, not pasted from a single pass.
+                    "Dictation Processed"
+                } else if self.fallback {
                     "Pasted — basic cleanup (Brain unreachable)"
                 } else {
                     "Pasted ✓"
@@ -817,15 +828,18 @@ impl WisperApp {
     /// Nine bars, level-shaped, mint. With no meter frames yet — the desktop is
     /// still opening the mic, or its gate is closed — a resting arc keeps the
     /// pill reading as a waveform instead of a row of dots, and the first real
-    /// level replaces it. While polishing the wave settles into a flat, dim
-    /// row: the mic is closed and the pill says so.
+    /// level replaces it. While polishing the wave is mid-transcription: a slow
+    /// breathing pulse says "working" rather than freezing into a flat row, and
+    /// the mic is closed so the pulse is the motion.
     fn waveform(&self, polishing: bool) -> AnyElement {
         let silent = self.rms <= 0.001 && self.levels.iter().all(|level| *level <= 0.001);
         let bars: Vec<AnyElement> = (0..9)
             .map(|index| {
                 let level = self.levels[index % 5].clamp(0.0, 1.0);
                 let height = if polishing {
-                    5.0 + (index % 3) as f32
+                    // Processing is motion: a slow sine pulse over a base, so the
+                    // row reads as alive work and not as a captured frame.
+                    5.0 + 3.0 * (Instant::now().elapsed().as_secs_f32() * 2.0).sin()
                 } else if silent {
                     RESTING[index]
                 } else {

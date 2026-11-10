@@ -19,6 +19,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 const TARGET_RATE: u32 = 16_000;
 
+/// A finished dictation is transcribed in fixed-length chunks while the mic is
+/// open, so a long take never has to fit one finished-file request that outlives
+/// the desktop's patience. Five seconds is the chunk the person asked for; the
+/// final chunk of a turn is whatever audio arrived before the stop.
+pub const TRANSCRIPTION_CHUNK_SECONDS: u32 = 5;
+
 struct Active {
     stop: Sender<()>,
     join: JoinHandle<Result<(), String>>,
@@ -33,6 +39,8 @@ struct Active {
 #[derive(Default)]
 pub struct LocalRecorder {
     active: Mutex<Option<Active>>,
+    /// Sample offset of the next unfinished chunk boundary. Reset per recording.
+    next_chunk_at: Mutex<usize>,
 }
 
 impl LocalRecorder {
@@ -58,6 +66,10 @@ impl LocalRecorder {
         let join = thread::spawn(move || capture(stop_rx, ready_tx, shared));
         match ready_rx.recv_timeout(Duration::from_secs(6)) {
             Ok(Ok((channels, rate))) => {
+                *self
+                    .next_chunk_at
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = 0;
                 *active = Some(Active {
                     stop: stop_tx,
                     join,
@@ -149,6 +161,48 @@ impl LocalRecorder {
                     .and_then(|active| active.samples.lock().ok().map(|samples| samples.len()))
             })
             .unwrap_or(0)
+    }
+
+    /// Take the next finished chunk of the current recording, as a 16 kHz mono
+    /// WAV, and advance the boundary past it.
+    ///
+    /// Chunks are cut on fixed boundaries from the start of the take, so a long
+    /// dictation is answered in pieces (`take_chunk` → transcribe → keep) rather
+    /// than as one finished-file request that outlives the desktop. Returns
+    /// `None` until a full chunk has been captured; the caller waits and tries
+    /// again.
+    pub fn take_chunk(&self, seconds: u32) -> Option<Vec<u8>> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let active = active.as_mut()?;
+        let channels = active.channels.max(1);
+        let chunk_samples = (active.rate as usize) * (seconds as usize).max(1) * channels;
+        let next = *self
+            .next_chunk_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let end = next + chunk_samples;
+        if end
+            > active
+                .samples
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .len()
+        {
+            return None;
+        }
+        let samples = active
+            .samples
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let wav = wav_16k_mono(&samples[next..end], channels, active.rate);
+        *self
+            .next_chunk_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = end;
+        Some(wav)
     }
 }
 

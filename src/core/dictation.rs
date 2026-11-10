@@ -52,6 +52,10 @@ pub struct DictationManager {
     /// paste time would name Wisper itself after a click on the pill.
     target: Mutex<String>,
     recorder: LocalRecorder,
+    /// Finished chunk transcripts of the current turn, in capture order. A
+    /// long take is transcribed in fixed chunks while the mic is open and
+    /// stitched here when the single finished-file answer never arrives.
+    chunks: Mutex<Vec<String>>,
 }
 
 impl DictationManager {
@@ -67,6 +71,7 @@ impl DictationManager {
             stop_epoch: Mutex::new(0),
             target: Mutex::new(String::new()),
             recorder: LocalRecorder::new(),
+            chunks: Mutex::new(Vec::new()),
         }
     }
 
@@ -85,6 +90,10 @@ impl DictationManager {
         let generation = self.next_generation();
         *self.phase.lock().unwrap() = TurnPhase::Listening;
         *self.raw.lock().unwrap() = String::new();
+        *self
+            .chunks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Vec::new();
         (self.sink)(UiEvent::Dictation(DictationEvent::Listening));
         let this = Arc::clone(self);
         std::thread::spawn(move || {
@@ -94,6 +103,7 @@ impl DictationManager {
             // nothing.
             if result.is_ok() {
                 this.spawn_partials(generation);
+                this.spawn_chunks(generation);
             }
             if let Err(error) = result {
                 // The mic never opened, so the turn is over — not listening.
@@ -110,10 +120,48 @@ impl DictationManager {
         });
     }
 
+    /// Transcribe the finished chunks of a live turn while the mic is open.
+    ///
+    /// The finished-file answer (`/v1/extensions/transcribe`) is the fast path
+    /// and is what short dictations take; a long take outlives it, and the
+    /// desktop then never sends a transcript at all. So while the turn is live
+    /// the recorder cuts fixed chunks and each one is answered as it closes, and
+    /// the answers are kept in order for the stitch when the turn ends.
+    fn spawn_chunks(self: &Arc<Self>, generation: u64) {
+        let this = Arc::clone(self);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
+                return;
+            }
+            let Some(wav) = this
+                .recorder
+                .take_chunk(crate::core::recorder::TRANSCRIPTION_CHUNK_SECONDS)
+            else {
+                continue;
+            };
+            let selected = crate::core::models::read_stt_model(&this.store);
+            let model = (!selected.trim().is_empty()).then_some(selected.as_str());
+            let Ok(bridge) = crate::core::bridge::Bridge::connect(&this.data_root) else {
+                return;
+            };
+            if let Ok(text) = bridge.live_transcribe(&wav, model) {
+                let trimmed = text.trim().to_string();
+                if !trimmed.is_empty() {
+                    this.chunks
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(trimmed);
+                }
+            }
+        });
+    }
+
     /// A committed line from the socket (already announced as `Polishing` by
     /// the session). Starts polish on a worker thread so the socket pump
-    /// never blocks on the Brain.
-    pub fn on_final(self: &Arc<Self>, text: String, app: String) {
+    /// never blocks on the Brain. `chunked` says whether the words came from
+    /// the chunk log rather than a single finished-file transcription.
+    pub fn on_final(self: &Arc<Self>, text: String, app: String, chunked: bool) {
         let generation = self.next_generation();
         *self.phase.lock().unwrap() = TurnPhase::Polishing;
         *self.raw.lock().unwrap() = text.clone();
@@ -124,7 +172,7 @@ impl DictationManager {
             sink: self.sink.clone(),
         };
         std::thread::spawn(move || {
-            worker.polish_and_emit(generation, text, app);
+            worker.polish_and_emit(generation, text, app, chunked);
         });
     }
 
@@ -148,12 +196,24 @@ impl DictationManager {
                 bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
             });
             match result {
-                Ok(text) => this.on_final(text, this.target()),
+                Ok(text) => this.on_final(text, this.target(), false),
                 Err(error) => {
-                    *this.phase.lock().unwrap() = TurnPhase::Idle;
-                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                        message: error.message(),
-                    }));
+                    // The finished-file answer is the fast path; a long take is
+                    // the case that outlives it, and the chunks captured while
+                    // the mic was open are the answer that was always there.
+                    let chunks = this
+                        .chunks
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if chunks.is_empty() {
+                        *this.phase.lock().unwrap() = TurnPhase::Idle;
+                        (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                            message: error.message(),
+                        }));
+                        return;
+                    }
+                    let text = crate::core::inserter::combine_chunks(&chunks);
+                    this.on_final(text, this.target(), true);
                 }
             }
         });
@@ -358,7 +418,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn polish_and_emit(&self, generation: u64, raw: String, app: String) {
+    fn polish_and_emit(&self, generation: u64, raw: String, app: String, chunked: bool) {
         let dict = Dictionary::load(&self.store);
         let pairs = dict.pairs();
         let deterministic = apply_dictionary(&raw, &pairs);
@@ -432,6 +492,7 @@ impl Worker {
                     polished: text,
                     app,
                     fallback,
+                    chunked,
                 }));
             }
             InsertPlan::Skip => {

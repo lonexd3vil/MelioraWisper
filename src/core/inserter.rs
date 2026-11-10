@@ -35,6 +35,27 @@ pub fn insertion_text(format_transcripts: bool, raw: &str, cleaned: &str) -> Str
     }
 }
 
+/// Combine the finished chunk transcripts of one turn into its final text.
+///
+/// Chunks are cut on fixed boundaries while the mic is open, so a long take
+/// arrives as several answers and has to be stitched before it is polished.
+/// Empty chunks (silence, an engine that answered nothing) drop out; the rest
+/// join with a single space so two word-boundaries never fuse.
+pub fn combine_chunks(chunks: &[String]) -> String {
+    let mut out = String::new();
+    for chunk in chunks {
+        let trimmed = chunk.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(trimmed);
+    }
+    out.trim().to_string()
+}
+
 /// Decide the text: snippet expansion wins over the polished text only when
 /// the raw dictation started with the trigger; otherwise the polished text.
 pub fn plan_insert(raw: &str, polished: &str, snippets: &[(String, String)]) -> InsertPlan {
@@ -118,5 +139,20 @@ mod tests {
     fn gate_codes_become_sentences() {
         assert!(refusal_message("entitlement_required").contains("paid"));
         assert!(refusal_message("sign_in_required").contains("Sign in"));
+    }
+
+    #[test]
+    fn chunk_answers_stitch_without_fusing_words() {
+        assert_eq!(combine_chunks(&[]), "");
+        assert_eq!(combine_chunks(&["  ".to_string()]), "");
+        assert_eq!(
+            combine_chunks(&["hello".to_string(), "world".to_string()]),
+            "hello world"
+        );
+        // Empty chunks drop out; the rest keep their order.
+        assert_eq!(
+            combine_chunks(&["first".to_string(), "  ".to_string(), "second".to_string(),]),
+            "first second"
+        );
     }
 }

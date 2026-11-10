@@ -71,6 +71,11 @@ pub enum DictationEvent {
         /// True when the Brain was unreachable and the deterministic
         /// dictionary cleanup inserted instead. The pill must say so.
         fallback: bool,
+        /// True when the turn's words came from the chunk log rather than a
+        /// single finished-file transcription: the batch answer timed out on a
+        /// long take and the chunks captured while the mic was open were
+        /// stitched instead. The pill must say so.
+        chunked: bool,
     },
     Pasted {
         text: String,
