@@ -12,6 +12,10 @@ use serde_json::{Map, Value};
 pub struct SttModel {
     pub id: String,
     pub label: String,
+    /// Whether the desktop can run this engine right now. A row that is not
+    /// available (still downloading, or absent) cannot answer a live pass
+    /// either, so it is the honest gate for asking for partials.
+    pub available: bool,
 }
 
 /// The stored engine id, or empty for "use Meliora's selected engine".

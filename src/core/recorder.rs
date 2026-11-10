@@ -21,7 +21,12 @@ const TARGET_RATE: u32 = 16_000;
 
 struct Active {
     stop: Sender<()>,
-    join: JoinHandle<Result<Vec<u8>, String>>,
+    join: JoinHandle<Result<(), String>>,
+    /// Shared with the capture thread so a live pass can read the audio so far
+    /// without stopping the microphone.
+    samples: Arc<Mutex<Vec<f32>>>,
+    channels: usize,
+    rate: u32,
 }
 
 /// One capture at a time. `start` fails rather than silently stacking streams.
@@ -48,12 +53,17 @@ impl LocalRecorder {
         }
         let (stop_tx, stop_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
-        let join = thread::spawn(move || capture(stop_rx, ready_tx));
+        let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&samples);
+        let join = thread::spawn(move || capture(stop_rx, ready_tx, shared));
         match ready_rx.recv_timeout(Duration::from_secs(6)) {
-            Ok(Ok(())) => {
+            Ok(Ok((channels, rate))) => {
                 *active = Some(Active {
                     stop: stop_tx,
                     join,
+                    samples,
+                    channels,
+                    rate,
                 });
                 Ok(())
             }
@@ -80,17 +90,73 @@ impl LocalRecorder {
             .unwrap_or_else(|error| error.into_inner())
             .take();
         let Some(active) = active else {
-            return Err("There is no recording to stop.".into());
+            return Err("Nothing was recording — press the key to start a dictation.".into());
         };
         let _ = active.stop.send(());
         match active.join.join() {
-            Ok(result) => result,
+            Ok(Ok(())) => {
+                let samples = active
+                    .samples
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                if samples.len() < (active.rate as usize / 5) * active.channels {
+                    return Err(
+                        "That was shorter than 0.2 s — hold the key while you speak.".into(),
+                    );
+                }
+                Ok(wav_16k_mono(&samples, active.channels, active.rate))
+            }
+            Ok(Err(error)) => Err(error),
             Err(_) => Err("The microphone thread stopped unexpectedly.".into()),
         }
     }
+
+    /// The audio captured so far, as a 16 kHz mono WAV of the last [seconds].
+    ///
+    /// Live partials read this while the microphone is still open: the
+    /// committed transcript is taken from [`LocalRecorder::stop`] instead, so a
+    /// partial can never be pasted.
+    pub fn snapshot(&self, seconds: u32) -> Option<Vec<u8>> {
+        let active = self.active.lock().ok()?;
+        let active = active.as_ref()?;
+        let samples = active
+            .samples
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let window = (active.rate as usize)
+            .saturating_mul(seconds as usize)
+            .max(1)
+            .saturating_mul(active.channels);
+        let start = samples.len().saturating_sub(window);
+        Some(wav_16k_mono(
+            &samples[start..],
+            active.channels,
+            active.rate,
+        ))
+    }
+
+    /// How many samples have arrived: the caller uses the delta to decide
+    /// whether a live pass would have new audio to decode.
+    pub fn frames(&self) -> usize {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|active| {
+                active
+                    .as_ref()
+                    .and_then(|active| active.samples.lock().ok().map(|samples| samples.len()))
+            })
+            .unwrap_or(0)
+    }
 }
 
-fn capture(stop: Receiver<()>, ready: Sender<Result<(), String>>) -> Result<Vec<u8>, String> {
+fn capture(
+    stop: Receiver<()>,
+    ready: Sender<Result<(usize, u32), String>>,
+    samples: Arc<Mutex<Vec<f32>>>,
+) -> Result<(), String> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -103,7 +169,6 @@ fn capture(stop: Receiver<()>, ready: Sender<Result<(), String>>) -> Result<Vec<
     let rate = supported.sample_rate().0;
     let config: cpal::StreamConfig = supported.into();
 
-    let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let error_sink = Arc::clone(&failure);
 
@@ -174,7 +239,7 @@ fn capture(stop: Receiver<()>, ready: Sender<Result<(), String>>) -> Result<Vec<
         let _ = ready.send(Err(format!("The microphone could not start: {error}")));
         return Err(format!("The microphone could not start: {error}"));
     }
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok((channels, rate)));
     let _ = stop.recv();
     drop(stream);
 
@@ -185,14 +250,7 @@ fn capture(stop: Receiver<()>, ready: Sender<Result<(), String>>) -> Result<Vec<
     {
         return Err(format!("The microphone stream failed: {error}"));
     }
-    let samples = samples
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
-    if samples.len() < (rate as usize / 5) * channels {
-        return Err("The recording was too short to transcribe.".into());
-    }
-    Ok(wav_16k_mono(&samples, channels, rate))
+    Ok(())
 }
 
 fn wav_16k_mono(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {

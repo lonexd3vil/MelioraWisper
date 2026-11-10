@@ -457,6 +457,15 @@ impl Bridge {
                 BridgeError::NotRunning(
                     "Meliora Desktop is not open. Open Meliora Desktop, then try again.".into(),
                 )
+            } else if error.is_timeout() {
+                // A cold engine downloads its weights on first use, and that
+                // download outlasts any request timeout. Saying so is the only
+                // sentence the person can act on.
+                eprintln!("meliora-wisper: request timed out: {error}");
+                BridgeError::NotRunning(
+                    "Meliora Desktop did not answer in time. A speech model may still be downloading in Meliora → Models — wait for it to finish, then try again."
+                        .into(),
+                )
             } else {
                 eprintln!("meliora-wisper: request failed: {error}");
                 BridgeError::NotRunning("Wisper could not reach Meliora Desktop. Try again.".into())
@@ -534,6 +543,29 @@ impl Bridge {
             .ok_or_else(|| BridgeError::Malformed("the transcription response has no text".into()))
     }
 
+    /// A partial for the words so far: `POST /v1/extensions/transcribe/live`.
+    ///
+    /// The body is the whole clip captured to this point; the desktop decodes
+    /// its tail. Display only — the committed line always comes from
+    /// [`Bridge::transcribe`] with the finished WAV.
+    pub fn live_transcribe(&self, wav: &[u8], model: Option<&str>) -> Result<String, BridgeError> {
+        let mut body = json!({ "audio_base64": STANDARD.encode(wav), "window_seconds": 12 });
+        if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+            body["model"] = Value::String(model.to_string());
+        }
+        let value = self.request(
+            reqwest::Method::POST,
+            "/v1/extensions/transcribe/live",
+            Some(&body),
+            Duration::from_secs(20),
+        )?;
+        value
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| BridgeError::Malformed("the live answer has no text".into()))
+    }
+
     /// The installed batch STT models from `GET /v1/extensions/models?kind=stt`.
     pub fn stt_models(&self) -> Result<Vec<crate::core::models::SttModel>, BridgeError> {
         let value = self.request(
@@ -559,7 +591,15 @@ impl Bridge {
                     .and_then(Value::as_str)
                     .unwrap_or(&id)
                     .to_string();
-                Some(crate::core::models::SttModel { id, label })
+                let available = row
+                    .get("available")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Some(crate::core::models::SttModel {
+                    id,
+                    label,
+                    available,
+                })
             })
             .collect())
     }

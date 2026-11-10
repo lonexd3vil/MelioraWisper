@@ -29,6 +29,7 @@ Wispr Flow parity, in Meliora terms:
 | 100+ languages, whisper mode | Asks the desktop's own transcriber: whatever the desktop's voice session hears is what Wispr shows; no second language list is invented here |
 | Per-app style, snippets | Per-app style rules (`styles.json`, e.g. terse in chat, formal in mail); snippet expansion (`snip` → full text) before insertion |
 | History, retry | Every dictation persisted (`history.json`, text + app + time) with Reuse and Copy; a failed paste leaves the text on the clipboard, never lost |
+| Live words while you speak | The pill shows partials while the microphone is open when the selected engine can answer them; the committed line always comes from the finished clip, so a partial is never pasted |
 | Works offline-ish | Without a desktop it says **Desktop offline** and keeps history; without entitlement it shows the desktop's own `reason` and waits |
 
 ## Run it

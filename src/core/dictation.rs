@@ -89,6 +89,12 @@ impl DictationManager {
         let this = Arc::clone(self);
         std::thread::spawn(move || {
             let result = this.recorder.start();
+            // Partial words only start after the microphone is really open:
+            // asking for a decode of silence would burn an engine pass to show
+            // nothing.
+            if result.is_ok() {
+                this.spawn_partials(generation);
+            }
             if let Err(error) = result {
                 // The mic never opened, so the turn is over — not listening.
                 // Leaving the phase alone parks the pill in its recording
@@ -148,6 +154,68 @@ impl DictationManager {
                     (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
                         message: error.message(),
                     }));
+                }
+            }
+        });
+    }
+
+    /// Live partials while the key is still held.
+    ///
+    /// A turn's text is only ever taken from the finished clip: this loop asks
+    /// the desktop to re-decode the last twelve seconds and shows the answer on
+    /// the pill, so a person sees words arrive instead of a silent meter. It is
+    /// gated on the model list — an engine that is not available would answer
+    /// with an error every second, and a missing row means the desktop cannot
+    /// run that selection at all.
+    fn spawn_partials(self: &Arc<Self>, generation: u64) {
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            let selected = crate::core::models::read_stt_model(&this.store);
+            let supported = Bridge::connect(&this.data_root)
+                .and_then(|bridge| bridge.stt_models())
+                .map(|models| partials_supported(&models, &selected))
+                .unwrap_or(false);
+            if !supported {
+                return;
+            }
+            let mut last_frames = 0usize;
+            let mut passes = 0usize;
+            loop {
+                std::thread::sleep(PARTIAL_INTERVAL);
+                if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
+                    return;
+                }
+                if passes >= PARTIAL_BUDGET {
+                    return;
+                }
+                let frames = this.recorder.frames();
+                // Less than a fifth of a second of new audio would re-decode
+                // the same words: wait for the speaker to say something.
+                if frames <= last_frames + 3_200 {
+                    continue;
+                }
+                last_frames = frames;
+                passes += 1;
+                let Some(wav) = this.recorder.snapshot(12) else {
+                    continue;
+                };
+                let Ok(bridge) = Bridge::connect(&this.data_root) else {
+                    return;
+                };
+                let model = (!selected.trim().is_empty()).then_some(selected.as_str());
+                match bridge.live_transcribe(&wav, model) {
+                    Ok(text) if !text.trim().is_empty() => {
+                        if this.is_current(generation) {
+                            (this.sink)(UiEvent::Interim(text));
+                        }
+                    }
+                    Ok(_) => {}
+                    // Partials are best-effort: the batch pass still runs on
+                    // release and reports its own failure if there is one.
+                    Err(error) => {
+                        eprintln!("meliora-wisper: live partial stopped: {error}");
+                        return;
+                    }
                 }
             }
         });
@@ -362,6 +430,33 @@ impl Worker {
     }
 }
 
+/// How often a live pass runs. The transcription module allows thirty
+/// requests a minute, and the batch pass that produces the transcript is one
+/// of them: two seconds leaves the speaker's final call its share instead of
+/// spending the budget on display.
+const PARTIAL_INTERVAL: Duration = Duration::from_millis(2_000);
+
+/// Partials per turn. A very long take stops asking here rather than draining
+/// the minute's allowance, because a failed batch call loses the dictation
+/// while a missing partial loses a preview.
+const PARTIAL_BUDGET: usize = 20;
+
+/// Whether [selected] can answer a live pass right now.
+///
+/// An empty selection means the desktop's own choice, which the list does not
+/// name; the first pass then decides, and an error stops the loop. A named
+/// engine must be in the catalog and available — a row that is missing is a
+/// model the desktop cannot run at all.
+pub fn partials_supported(models: &[crate::core::models::SttModel], selected: &str) -> bool {
+    let selected = selected.trim();
+    if selected.is_empty() {
+        return !models.is_empty();
+    }
+    models
+        .iter()
+        .any(|model| model.id == selected && model.available)
+}
+
 /// A desktop that serves our call while its own health says refused is the
 /// paid bypass this app must not be. One advisory signal; the desktop decides.
 fn check_serving_while_refused(bridge: &Bridge) {
@@ -523,5 +618,30 @@ mod tests {
         let _second = manager.next_generation();
         manager.mark_done(first);
         assert_eq!(manager.phase(), TurnPhase::Polishing);
+    }
+
+    #[test]
+    fn partials_need_a_model_the_desktop_can_run() {
+        let models = vec![
+            crate::core::models::SttModel {
+                id: "parakeet-ultra".into(),
+                label: "Parakeet Ultra".into(),
+                available: true,
+            },
+            crate::core::models::SttModel {
+                id: "still-downloading".into(),
+                label: "Still downloading".into(),
+                available: false,
+            },
+        ];
+        // No stored choice: the desktop's own engine answers, and the list
+        // being non-empty is what says a live pass has somewhere to go.
+        assert!(partials_supported(&models, ""));
+        assert!(partials_supported(&models, "parakeet-ultra"));
+        // A named engine that is not ready, and one the desktop does not list,
+        // both mean "do not ask for partials".
+        assert!(!partials_supported(&models, "still-downloading"));
+        assert!(!partials_supported(&models, "not-installed"));
+        assert!(!partials_supported(&[], ""));
     }
 }
