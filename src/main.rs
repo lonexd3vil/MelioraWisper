@@ -24,7 +24,6 @@ use gpui::{
 };
 
 use crate::core::dictation::DictationManager;
-use crate::core::hotkey;
 use crate::core::session::ExtensionSession;
 use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
 use crate::ui::settings::Tab;
@@ -45,21 +44,14 @@ fn main() {
                 let _ = sender.send(event);
             });
 
-            let spec = hotkey::resolve_spec(&store);
-            let (hotkey_label, hotkey_detail, registered) = match hotkey::parse(&spec) {
-                Ok(parsed) => {
-                    let label = parsed.label();
-                    let registered = host::install_hotkey(parsed.shortcut(), sink.clone());
-                    let detail = if registered {
-                        "Registered system-wide".to_string()
-                    } else {
-                        "Another app already owns this shortcut.".to_string()
-                    };
-                    (label, detail, registered)
-                }
-                Err(error) => (spec.clone(), error, false),
-            };
-            let hotkey_label = hotkey::display_label(&hotkey_label);
+            // Both chords, registered and remembered in one place. Settings
+            // writes a chord and asks for exactly this through HostKeysChanged,
+            // so the pill and the window never hold different answers.
+            let hotkeys = host::rebind(&store, sink.clone());
+            let hotkey_label = hotkeys
+                .first()
+                .map(|state| state.label.clone())
+                .unwrap_or_default();
 
             // A status item built before the run loop turns never gets a frame
             // (`rect()` stays 0 × 0 and nothing appears in the menu bar), and a
@@ -132,12 +124,10 @@ fn main() {
                     dictation: dictation.clone(),
                     store: store.clone(),
                 };
-                let label = hotkey_label.clone();
-                let detail = hotkey_detail.clone();
+                let chord_rows = hotkeys.clone();
                 cx.open_window(options, move |_window, cx| {
-                    let view = cx.new(|cx| {
-                        ui::WisperApp::new(core, sink.clone(), label, registered, detail, cx)
-                    });
+                    let view =
+                        cx.new(|cx| ui::WisperApp::new(core, sink.clone(), chord_rows.clone(), cx));
                     *entity.borrow_mut() = Some(view.clone());
                     view
                 })
@@ -208,6 +198,10 @@ fn main() {
                         }
                         UiEvent::Shell(ShellEvent::Quit) => {
                             let _ = cx.update(|cx| cx.quit());
+                        }
+                        UiEvent::Shell(ShellEvent::HotkeysChanged) => {
+                            let states = host::states();
+                            let _ = view.update(cx, |view, cx| view.set_hotkeys(states, cx));
                         }
                         other => {
                             let _ = view.update(cx, |view, cx| view.on_event(other, cx));

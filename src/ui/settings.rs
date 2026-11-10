@@ -15,6 +15,7 @@ use gpui::{
 
 use crate::core::clipboard::{preview as clip_preview, ClipboardHistory};
 use crate::core::history::History;
+use crate::core::hotkey::{self, HotkeyState};
 use crate::core::models::{read_stt_model, write_stt_model, SttModel};
 use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
 use crate::ui::glyph::Glyphs;
@@ -60,9 +61,9 @@ pub struct SettingsApp {
     pub focus: FocusHandle,
     tab: Tab,
     store: std::path::PathBuf,
-    hotkey_label: String,
-    hotkey_detail: String,
-    registered: bool,
+    /// Both chords, primary first; `capturing` names the slot being recorded.
+    hotkeys: Vec<HotkeyState>,
+    capturing: Option<usize>,
     status: String,
     status_bad: bool,
     stt_models: Vec<SttModel>,
@@ -80,9 +81,7 @@ impl SettingsApp {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: std::path::PathBuf,
-        hotkey_label: String,
-        hotkey_detail: String,
-        registered: bool,
+        hotkeys: Vec<HotkeyState>,
         status: String,
         status_bad: bool,
         tab: Tab,
@@ -96,9 +95,8 @@ impl SettingsApp {
             dictations: History::new(&store).rows,
             clips: ClipboardHistory::new(&store).rows().to_vec(),
             store,
-            hotkey_label,
-            hotkey_detail,
-            registered,
+            hotkeys,
+            capturing: None,
             status,
             status_bad,
             stt_models: Vec::new(),
@@ -118,12 +116,15 @@ impl SettingsApp {
     /// sentence that says where to download one.
     fn load_models(&mut self, cx: &mut Context<Self>) {
         self.models_loading = true;
-        let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::core::bridge::Bridge::connect(&store)
+                    // `store` is this app's own config dir; the desktop writes
+                    // its discovery file under the platform app-support root.
+                    // Asking the wrong root made every model read fail with a
+                    // port probe's guess instead of the desktop's answer.
+                    crate::core::bridge::Bridge::connect(&crate::core::data_root())
                         .and_then(|bridge| bridge.stt_models())
                 })
                 .await;
@@ -227,6 +228,35 @@ impl SettingsApp {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capturing.is_some() {
+            let key = event.keystroke.key.to_lowercase();
+            if key == "escape" {
+                self.capturing = None;
+                self.set_notice("Shortcut unchanged", cx);
+                return;
+            }
+            // A modifier alone is half a chord, not a key to bind: keeping the
+            // capture open is what lets a person hold Ctrl, then press Space.
+            if matches!(
+                key.as_str(),
+                "control"
+                    | "ctrl"
+                    | "shift"
+                    | "alt"
+                    | "option"
+                    | "platform"
+                    | "cmd"
+                    | "meta"
+                    | "super"
+                    | "fn"
+                    | "function"
+            ) {
+                return;
+            }
+            let modifiers = event.keystroke.modifiers;
+            self.capture_hotkey(&key, &modifiers, cx);
+            return;
+        }
         if event.keystroke.modifiers.platform {
             match event.keystroke.key.as_str() {
                 "w" => window.remove_window(),
@@ -247,6 +277,148 @@ impl SettingsApp {
         if event.keystroke.key == "escape" {
             window.remove_window();
         }
+    }
+
+    fn rebind_hotkeys(&mut self, cx: &mut Context<Self>) {
+        self.hotkeys = crate::host::rebind(&self.store, self.sink.clone());
+        (self.sink)(UiEvent::Shell(ShellEvent::HotkeysChanged));
+        cx.notify();
+    }
+
+    fn edit_hotkey(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.capturing = Some(index);
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn clear_hotkey(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Err(error) = hotkey::write_spec(&self.store, index, "") {
+            self.set_notice(error, cx);
+            return;
+        }
+        self.rebind_hotkeys(cx);
+        self.set_notice("Second shortcut removed", cx);
+    }
+
+    /// A keystroke captured in this window is the chord the OS will see, so
+    /// there is no second translation table to disagree with it.
+    fn capture_hotkey(&mut self, key: &str, modifiers: &gpui::Modifiers, cx: &mut Context<Self>) {
+        let Some(index) = self.capturing else {
+            return;
+        };
+        let Some(spec) = hotkey::spec_for(
+            key,
+            modifiers.control,
+            modifiers.platform,
+            modifiers.alt,
+            modifiers.shift,
+        ) else {
+            self.set_notice(
+                "That is not a shortcut key — use a letter, a digit, space, Tab or an arrow.",
+                cx,
+            );
+            return;
+        };
+        let label = hotkey::display_label(&spec);
+        let taken = self
+            .hotkeys
+            .iter()
+            .enumerate()
+            .any(|(other, state)| other != index && state.is_set() && state.label == label);
+        if taken {
+            self.capturing = None;
+            self.set_notice("That is already your other shortcut", cx);
+            return;
+        }
+        if let Err(error) = hotkey::write_spec(&self.store, index, &spec) {
+            self.capturing = None;
+            self.set_notice(error, cx);
+            return;
+        }
+        self.capturing = None;
+        self.rebind_hotkeys(cx);
+        if self
+            .hotkeys
+            .get(index)
+            .is_some_and(|state| state.registered)
+        {
+            self.set_notice(format!("Shortcut: {label}"), cx);
+        } else {
+            self.set_notice(
+                "Saved, but the system refused it — another app may already own that chord.",
+                cx,
+            );
+        }
+    }
+
+    fn shortcut_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = div().flex().flex_col();
+        for index in 0..2 {
+            let state = self
+                .hotkeys
+                .get(index)
+                .cloned()
+                .unwrap_or_else(HotkeyState::unset);
+            let capturing = self.capturing == Some(index);
+            let title = if index == 0 {
+                "Shortcut"
+            } else {
+                "Second shortcut"
+            };
+            let detail = if capturing {
+                "Press a modifier plus a key now; Esc cancels."
+            } else if index == 0 {
+                "Hold to dictate; tap twice to keep recording hands-free"
+            } else if state.is_set() {
+                "Either chord summons Wisper."
+            } else {
+                "Optional — a second chord that does the same thing"
+            };
+            let mut control = div().flex().items_center().gap(px(6.));
+            if capturing {
+                control = control.child(self.chip("Press a combination…", MINT));
+            } else if state.is_set() {
+                control = control.child(self.chip(&state.label, INK));
+                control = control.child(self.button(
+                    if index == 0 {
+                        "wisper-hotkey-change"
+                    } else {
+                        "wisper-hotkey-change-2"
+                    },
+                    "Change",
+                    cx,
+                    Action::Edit(index),
+                ));
+                if index == 1 {
+                    control = control.child(self.button(
+                        "wisper-hotkey-clear-2",
+                        "Remove",
+                        cx,
+                        Action::Clear(1),
+                    ));
+                }
+                let (text, tint) = if state.registered {
+                    ("registered".to_string(), MINT)
+                } else {
+                    (state.detail.clone(), RED)
+                };
+                control = control.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(gpui::rgb(tint))
+                        .child(SharedString::from(text)),
+                );
+            } else {
+                control = control.child(self.button(
+                    "wisper-hotkey-add-2",
+                    "Add shortcut",
+                    cx,
+                    Action::Edit(index),
+                ));
+            }
+            rows = rows.child(self.row(title, detail, control.into_any_element()));
+        }
+        rows.into_any_element()
     }
 
     fn row(&self, label: &str, detail: &str, control: AnyElement) -> AnyElement {
@@ -313,18 +485,23 @@ impl SettingsApp {
             .text_size(px(11.))
             .text_color(gpui::rgb(INK_2))
             .child(SharedString::from(text.to_string()))
-            .on_click(cx.listener(
-                move |this, _: &gpui::ClickEvent, _window, cx| match action {
+            .on_click(
+                cx.listener(move |this, _: &gpui::ClickEvent, window, cx| match action {
                     Action::ClearAll => this.clear_all(cx),
                     Action::CycleModel => this.cycle_model(cx),
                     Action::Copy(index) => this.copy_row(index, cx),
+                    Action::Edit(index) => {
+                        window.focus(&this.focus);
+                        this.edit_hotkey(index, cx);
+                    }
+                    Action::Clear(index) => this.clear_hotkey(index, cx),
                     Action::Show(tab) => {
                         this.tab = tab;
                         this.refresh();
                         cx.notify();
                     }
-                },
-            ))
+                }),
+            )
             .into_any_element()
     }
 
@@ -409,22 +586,7 @@ impl SettingsApp {
     }
 
     fn general_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let hotkey = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(self.chip(&self.hotkey_label.clone(), INK))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(gpui::rgb(if self.registered { MINT } else { RED }))
-                    .child(SharedString::from(if self.registered {
-                        "registered".to_string()
-                    } else {
-                        self.hotkey_detail.clone()
-                    })),
-            )
-            .into_any_element();
+        let hotkeys = self.shortcut_rows(cx);
 
         let connection = div()
             .text_size(px(11.))
@@ -459,11 +621,7 @@ impl SettingsApp {
         div()
             .flex()
             .flex_col()
-            .child(self.row(
-                "Shortcut",
-                "Hold to dictate; tap twice to keep recording hands-free",
-                hotkey,
-            ))
+            .child(hotkeys)
             .child(self.row(
                 "While recording",
                 "✓ pastes into the focused field and keeps the text on the clipboard · ✕ discards",
@@ -627,6 +785,10 @@ enum Action {
     CycleModel,
     Copy(usize),
     Show(Tab),
+    /// Record a new chord for one slot.
+    Edit(usize),
+    /// Forget the chord in one slot.
+    Clear(usize),
 }
 
 impl Render for SettingsApp {

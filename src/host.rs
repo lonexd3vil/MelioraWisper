@@ -14,10 +14,13 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+use crate::core::hotkey::{self, HotkeyState};
 use crate::core::{EventSink, ShellEvent, UiEvent};
 
 static MANAGER: OnceLock<GlobalHotKeyManager> = OnceLock::new();
-static CURRENT: Mutex<Option<HotKey>> = Mutex::new(None);
+static CURRENT: Mutex<Vec<HotKey>> = Mutex::new(Vec::new());
+/// What the last registration actually did, for the pill and for Settings.
+static HOTKEYS: Mutex<Vec<HotkeyState>> = Mutex::new(Vec::new());
 static RECEIVER: Once = Once::new();
 
 fn receiver(events: EventSink) {
@@ -41,28 +44,127 @@ fn receiver(events: EventSink) {
     });
 }
 
-/// Register the summon chord and forward presses to the window. A false
-/// return is a real state: the OS refused the chord, and Settings must say so.
-pub fn install_hotkey(hotkey: HotKey, events: EventSink) -> bool {
-    let manager = match GlobalHotKeyManager::new() {
-        Ok(manager) => manager,
-        Err(error) => {
-            eprintln!("meliora-wisper: the shortcut manager did not start: {error}");
-            return false;
+/// Register every summon chord and forward presses to the window. One result
+/// per chord, in the order given: the OS refusing a chord is a real state, and
+/// Settings must be able to say which one it refused.
+///
+/// A rebind unregisters the previous chords first, so the old chord stops
+/// working the moment the new one does — there is never a window in which both
+/// respond to one keypress.
+pub fn install_hotkeys(hotkeys: Vec<HotKey>, events: EventSink) -> Vec<bool> {
+    let mut results = vec![false; hotkeys.len()];
+    let manager = match MANAGER.get() {
+        Some(manager) => manager,
+        None => {
+            let manager = match GlobalHotKeyManager::new() {
+                Ok(manager) => manager,
+                Err(error) => {
+                    eprintln!("meliora-wisper: the shortcut manager did not start: {error}");
+                    return results;
+                }
+            };
+            if MANAGER.set(manager).is_err() {
+                return results;
+            }
+            match MANAGER.get() {
+                Some(manager) => manager,
+                None => return results,
+            }
         }
     };
-    if let Err(error) = manager.register(hotkey) {
-        eprintln!("meliora-wisper: could not register the shortcut: {error}");
-        return false;
+    let previous = std::mem::take(
+        &mut *CURRENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+    for hotkey in previous {
+        let _ = manager.unregister(hotkey);
     }
-    if MANAGER.set(manager).is_err() {
-        return false;
+    let mut registered = Vec::new();
+    for (index, hotkey) in hotkeys.iter().enumerate() {
+        match manager.register(*hotkey) {
+            Ok(()) => {
+                results[index] = true;
+                registered.push(*hotkey);
+            }
+            Err(error) => {
+                eprintln!("meliora-wisper: could not register {hotkey:?}: {error}");
+            }
+        }
     }
     *CURRENT
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hotkey);
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = registered;
     receiver(events);
-    true
+    results
+}
+
+/// Read both chords from `settings.json`, register them, and remember what to
+/// show. Called at launch and whenever Settings saves a chord; both callers run
+/// on the main thread, which the OS shortcut manager requires.
+pub fn rebind(store: &std::path::Path, events: EventSink) -> Vec<HotkeyState> {
+    let specs = hotkey::resolve_specs(store);
+    let mut states: Vec<HotkeyState> = Vec::with_capacity(specs.len());
+    let mut keys: Vec<HotKey> = Vec::new();
+    let mut slots: Vec<usize> = Vec::new();
+    for spec in &specs {
+        if spec.trim().is_empty() {
+            states.push(HotkeyState::unset());
+            continue;
+        }
+        match hotkey::parse(spec) {
+            Ok(parsed) => {
+                let label = parsed.label();
+                if states
+                    .iter()
+                    .any(|state| state.is_set() && state.label == label)
+                {
+                    states.push(HotkeyState {
+                        spec: spec.clone(),
+                        label,
+                        detail: "The same chord as your other shortcut; only one is registered."
+                            .to_string(),
+                        registered: false,
+                    });
+                    continue;
+                }
+                keys.push(parsed.shortcut());
+                slots.push(states.len());
+                states.push(HotkeyState {
+                    spec: spec.clone(),
+                    label,
+                    detail: "Registered system-wide".to_string(),
+                    registered: true,
+                });
+            }
+            Err(error) => states.push(HotkeyState {
+                spec: spec.clone(),
+                label: spec.clone(),
+                detail: error,
+                registered: false,
+            }),
+        }
+    }
+    let results = install_hotkeys(keys, events);
+    for (slot, accepted) in slots.into_iter().zip(results) {
+        states[slot].registered = accepted;
+        if !accepted {
+            states[slot].detail = "Another app already owns this shortcut.".to_string();
+        }
+    }
+    *HOTKEYS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = states.clone();
+    states
+}
+
+/// The chords from the last registration, for a view that has just been told
+/// they changed.
+pub fn states() -> Vec<HotkeyState> {
+    HOTKEYS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Build the menu-bar item. A left click opens the popover menu the view

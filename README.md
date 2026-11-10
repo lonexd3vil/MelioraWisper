@@ -23,7 +23,7 @@ Wispr Flow parity, in Meliora terms:
 
 | Flow does | Wispr does |
 |---|---|
-| Speak into any app | Hold **Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY`), or tap it twice to keep recording hands-free; ✓ pastes into the focused field and keeps the text on the clipboard, ✕ discards |
+| Speak into any app | Hold **Ctrl+Space** — or a second chord you add yourself; both are changed in Settings — or tap it twice to keep recording hands-free; ✓ pastes into the focused field and keeps the text on the clipboard, ✕ discards |
 | Cleans up while you speak | Interim text on the pill; final transcript polished by the desktop Brain (`POST /v1/inference/chat`): filler removed, punctuation, casing, numbers formatted |
 | Spells names right | Personal dictionary (`dictionary.json`) applied before polish and sent as context, so `Liora`, `Unravler`, `Meliora` survive transcription |
 | 100+ languages, whisper mode | Asks the desktop's own transcriber: whatever the desktop's voice session hears is what Wispr shows; no second language list is invented here |
@@ -44,9 +44,14 @@ higher window level and would draw over it, which is how the first build placed
 a pill nobody could see. Hover it and the three options appear — dictate,
 history, settings — each named as you hover it.
 
-Press and **hold Ctrl+Space** (override with `MELIORA_WISPR_HOTKEY=fn` /
-`alt+space` / `cmd+shift+space`) to dictate; **release to polish + auto-paste**
-into the focused app. **Tap twice** — press, release, press again within 260ms —
+Press and **hold Ctrl+Space** to dictate; **release to polish + auto-paste**
+into the focused app. Settings → **Change** records a chord from your own
+keyboard — the keystroke the window sees is the one the OS is asked to own — and
+**Second shortcut** adds an optional second chord, because a laptop and a full
+keyboard rarely share a comfortable one. Both live in `settings.json`
+(`hotkey`, `hotkey2`); `MELIORA_WISPR_HOTKEY=fn` / `alt+space` /
+`cmd+shift+space` overrides the primary for one run. **Tap twice** — press,
+release, press again within 260ms —
 and the mic stays open with the key up, hands-free; ✓ then pastes, ✕ discards.
 The menu-bar item opens a menu — its Dictate starts hands-free too, like the
 mic option on the hovered pill.
@@ -56,7 +61,7 @@ never becomes a panel.
 
 | Env | Effect |
 |---|---|
-| `MELIORA_WISPR_HOTKEY=alt+space` | override the summon chord for one run |
+| `MELIORA_WISPR_HOTKEY=alt+space` | override the primary summon chord for one run |
 | `MELIORA_EXTENSIONS_LOCKFILE=/path/to/meliora-extensions.json` | use one explicit desktop discovery file |
 
 ### Build a bundle

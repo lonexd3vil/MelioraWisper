@@ -171,8 +171,9 @@ pub struct WisperApp {
     sink: EventSink,
     glyphs: Glyphs,
     hotkey_label: String,
-    hotkey_detail: String,
-    hotkey_registered: bool,
+    /// Both chords, primary first. Settings reads this list rather than a
+    /// launch-time label, so a chord changed in Settings is the one it shows.
+    hotkeys: Vec<crate::core::hotkey::HotkeyState>,
     status: String,
     status_bad: bool,
     session_ready: bool,
@@ -204,19 +205,20 @@ impl WisperApp {
     pub fn new(
         core: Core,
         sink: EventSink,
-        label: String,
-        registered: bool,
-        detail: String,
+        hotkeys: Vec<crate::core::hotkey::HotkeyState>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hotkey_label = hotkeys
+            .first()
+            .map(|state| state.label.clone())
+            .unwrap_or_default();
         Self {
             focus: cx.focus_handle(),
             core,
             sink,
             glyphs: Glyphs::new(),
-            hotkey_label: label,
-            hotkey_detail: detail,
-            hotkey_registered: registered,
+            hotkey_label,
+            hotkeys,
             status: "Waiting for Meliora…".to_string(),
             status_bad: false,
             session_ready: false,
@@ -240,6 +242,21 @@ impl WisperApp {
             settings: None,
             menu: None,
         }
+    }
+
+    /// Settings saved a chord: take the chords the host actually registered,
+    /// so the menu's shortcut row cannot keep naming the old one.
+    pub fn set_hotkeys(
+        &mut self,
+        hotkeys: Vec<crate::core::hotkey::HotkeyState>,
+        cx: &mut Context<Self>,
+    ) {
+        self.hotkey_label = hotkeys
+            .first()
+            .map(|state| state.label.clone())
+            .unwrap_or_default();
+        self.hotkeys = hotkeys;
+        cx.notify();
     }
 
     fn hover(&mut self, inside: bool, cx: &mut Context<Self>) {
@@ -406,18 +423,13 @@ impl WisperApp {
             ..Default::default()
         };
         let store = self.core.store.clone();
-        let label = self.hotkey_label.clone();
-        let detail = self.hotkey_detail.clone();
-        let registered = self.hotkey_registered;
+        let hotkeys = self.hotkeys.clone();
         let status = self.status.clone();
         let status_bad = self.status_bad;
         let sink = self.sink.clone();
         let opened = cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| {
-                SettingsApp::new(
-                    store, label, detail, registered, status, status_bad, tab, sink, cx,
-                )
-            });
+            let view =
+                cx.new(|cx| SettingsApp::new(store, hotkeys, status, status_bad, tab, sink, cx));
             window.focus(&view.read(cx).focus);
             view
         });

@@ -106,6 +106,9 @@ pub enum ShellEvent {
         x: i32,
         y: i32,
     },
+    /// Settings saved a chord: the pill's label reads the registered chords
+    /// again instead of keeping the launch-time name.
+    HotkeysChanged,
     Quit,
 }
 
