@@ -926,6 +926,17 @@ impl Render for WisperApp {
                     .timer(Duration::from_millis(50))
                     .await;
                 let updated = this.update_in(cx, |this, window, cx| {
+                    // A pill that follows the eyes: when the pointer moves to
+                    // another display the notch goes with it, before hover is
+                    // measured against the old frame.
+                    if !crate::host::on_pointer_display(window) {
+                        crate::host::place_at_pointer(
+                            window,
+                            WINDOW_W,
+                            WINDOW_H,
+                            crate::host::Placement::AboveDock,
+                        );
+                    }
                     let (width, height) = this.card_size();
                     let inside = crate::host::pointer_over_card(window, width, height);
                     if this.click_through == inside {

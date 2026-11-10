@@ -440,6 +440,91 @@ pub fn place_at_pointer(
     false
 }
 
+/// Whether the window and the pointer are on the same display.
+///
+/// A window that follows the pointer has to know when a move is needed; asking
+/// the window server every tick and re-placing unconditionally would drag a
+/// centred panel back to the middle while the pointer wanders on one screen.
+/// Both AppKit and Win32 compare the display under the cursor with the display
+/// the window is on; an unknown answer is "same", which leaves the frame alone.
+#[cfg(target_os = "macos")]
+pub fn on_pointer_display(window: &gpui::Window) -> bool {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    let Some(ns_window) = ns_window(window) else {
+        return true;
+    };
+    unsafe {
+        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let frame: CGRect = msg_send![ns_window, frame];
+        let center = CGPoint {
+            x: frame.origin.x + frame.size.width / 2.0,
+            y: frame.origin.y + frame.size.height / 2.0,
+        };
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return true;
+        }
+        let count: usize = msg_send![screens, count];
+        let mut pointer_screen: *mut AnyObject = std::ptr::null_mut();
+        let mut window_screen: *mut AnyObject = std::ptr::null_mut();
+        for index in 0..count {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+            if screen.is_null() {
+                continue;
+            }
+            let bounds: CGRect = msg_send![screen, frame];
+            let contains = |point: CGPoint| {
+                point.x >= bounds.origin.x
+                    && point.x < bounds.origin.x + bounds.size.width
+                    && point.y >= bounds.origin.y
+                    && point.y < bounds.origin.y + bounds.size.height
+            };
+            if contains(cursor) {
+                pointer_screen = screen;
+            }
+            if contains(center) {
+                window_screen = screen;
+            }
+        }
+        if pointer_screen.is_null() || window_screen.is_null() {
+            return true;
+        }
+        pointer_screen == window_screen
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn on_pointer_display(window: &gpui::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return true;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return true;
+    };
+    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return true;
+    }
+    let pointer_monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    let window_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    pointer_monitor == window_monitor
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn on_pointer_display(_window: &gpui::Window) -> bool {
+    true
+}
+
 /// Whether the pointer is over the card, which sits bottom-centred in the
 /// window's fixed frame.
 ///
