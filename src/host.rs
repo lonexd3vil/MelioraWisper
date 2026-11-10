@@ -313,7 +313,7 @@ pub enum Placement {
 /// not say, leaving the frame where it was.
 #[cfg(target_os = "macos")]
 pub fn place_at_pointer(
-    window: &gpui::Window,
+    window: &mut gpui::Window,
     width: f32,
     height: f32,
     placement: Placement,
@@ -365,15 +365,157 @@ pub fn place_at_pointer(
         };
         let origin = CGPoint { x, y };
         let _: () = msg_send![ns_window, setFrameOrigin: origin];
+        resync_drawable(ns_window);
     }
+    // GPUI caches the display's backing scale factor and re-reads it only from
+    // a platform resize or move callback. The move callback arrives before the
+    // window server has finished the crossing, so it records the scale of the
+    // display being left, and nothing re-reads it afterwards: the window sits
+    // at 300pt on a 1x display while GPUI paints every quad at 2x — the halved
+    // pill, and a halving the person asked for never made. A one-point resize
+    // and back goes through GPUI's own resize path, which re-reads the scale
+    // now that the window is really on the new display, and leaves the frame
+    // at the size the caller asked for.
+    window.resize(gpui::size(gpui::px(width), gpui::px(height + 1.0)));
+    window.resize(gpui::size(gpui::px(width), gpui::px(height)));
     true
+}
+
+/// Hide the pill for the frames a display crossing needs.
+///
+/// The repair below lands a frame or three after the move, and until it does
+/// the window paints its old frame at the old display's scale — the halved, or
+/// doubled, pill. Rather than show that and correct it, the window is made
+/// transparent before it moves and becomes opaque again once the cached scale
+/// agrees with the screen it is on. Its alpha is the one thing here that does
+/// not touch key status, so a crossing never resigns key and never dismisses
+/// the pill.
+#[cfg(target_os = "macos")]
+pub fn begin_cross(window: &gpui::Window) {
+    set_alpha(window, 0.0);
+}
+
+/// Show the pill again once its frame and its scale agree.
+#[cfg(target_os = "macos")]
+pub fn reveal(window: &gpui::Window) {
+    set_alpha(window, 1.0);
+}
+
+#[cfg(target_os = "macos")]
+fn set_alpha(window: &gpui::Window, alpha: f64) {
+    use objc2::msg_send;
+    if let Some(ns_window) = ns_window(window) {
+        unsafe {
+            let _: () = msg_send![ns_window, setAlphaValue: alpha];
+        }
+    }
+}
+
+/// Whether GPUI's cached backing scale disagrees with the screen the window is
+/// on, with both numbers for the log.
+#[cfg(target_os = "macos")]
+pub fn scale_mismatch(window: &gpui::Window) -> Option<(f32, f32)> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    let ns_window = ns_window(window)?;
+    unsafe {
+        let screen: *mut AnyObject = msg_send![ns_window, screen];
+        if screen.is_null() {
+            return None;
+        }
+        let screen_scale: f64 = msg_send![screen, backingScaleFactor];
+        let screen_scale = screen_scale as f32;
+        let cached = window.scale_factor();
+        ((cached - screen_scale).abs() > 0.01).then_some((cached, screen_scale))
+    }
+}
+
+/// Whether GPUI is painting at the wrong scale, and a warning when that state
+/// is first seen.
+///
+/// This is the one display bug that is invisible in the frame's geometry: the
+/// window is 300pt on a 1x display while every quad is drawn at 2x. It is
+/// repaired as soon as it is noticed, and the line exists so a report of a
+/// glitch can be matched to it instead of guessed at. Deduplicated the same way
+/// discovery failures are: the state is polled, the diagnosis is not printed on
+/// every poll.
+#[cfg(target_os = "macos")]
+pub fn watch_scale(window: &gpui::Window) -> bool {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+
+    let mismatch = scale_mismatch(window);
+    let note = mismatch.map(|(cached, screen)| {
+        format!(
+            "display scale mismatch: GPUI is painting at {cached}x, the window's screen reports {screen}x"
+        )
+    });
+    let mut last = LAST.lock().unwrap_or_else(|error| error.into_inner());
+    if *last != note {
+        if let Some(note) = &note {
+            eprintln!("meliora-wisper: {note}");
+        }
+        *last = note;
+    }
+    mismatch.is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn begin_cross(_window: &gpui::Window) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn reveal(_window: &gpui::Window) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn scale_mismatch(_window: &gpui::Window) -> Option<(f32, f32)> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn watch_scale(_window: &gpui::Window) -> bool {
+    false
+}
+
+/// Rebuild the drawable for the display the window is on now.
+///
+/// GPUI 0.2.2 sizes its drawable inside `viewDidChangeBackingProperties`, and
+/// AppKit fires that handler before `window.screen` reports the display the
+/// window is moving to. Crossing from a 2x display to a 1x one therefore
+/// leaves a 2x drawable under a 1x window: every quad is painted at double
+/// size and clipped, and crossing back leaves the reverse. It reads as the
+/// pill scrambling itself whenever the pointer changes screen.
+///
+/// The window has already moved by the time this runs, so asking the content
+/// view to run that same handler again rebuilds the drawable from the screen it
+/// is really on. Nothing is resized, so there is no frame to see.
+#[cfg(target_os = "macos")]
+fn resync_drawable(ns_window: *mut objc2::runtime::AnyObject) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    unsafe {
+        let view: *mut AnyObject = msg_send![ns_window, contentView];
+        if view.is_null() {
+            return;
+        }
+        if responds_to_backing_change(view) {
+            let _: () = msg_send![view, viewDidChangeBackingProperties];
+        }
+    }
+}
+
+/// Whether this view is a GPUI content view, i.e. one that knows how to
+/// rebuild its drawable for a new backing scale.
+#[cfg(target_os = "macos")]
+fn responds_to_backing_change(view: *mut objc2::runtime::AnyObject) -> bool {
+    use objc2::msg_send;
+    unsafe { msg_send![view, respondsToSelector: objc2::sel!(viewDidChangeBackingProperties)] }
 }
 
 /// Windows answer: the monitor under the cursor, in physical pixels, with the
 /// taskbar already excluded by `rcWork`.
 #[cfg(target_os = "windows")]
 pub fn place_at_pointer(
-    window: &gpui::Window,
+    window: &mut gpui::Window,
     width: f32,
     height: f32,
     placement: Placement,
@@ -432,7 +574,7 @@ pub fn place_at_pointer(
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn place_at_pointer(
-    _window: &gpui::Window,
+    _window: &mut gpui::Window,
     _width: f32,
     _height: f32,
     _placement: Placement,
