@@ -12,7 +12,7 @@ both — not a second contract.
 |---|---|
 | `GET /v1/health` (no auth) | gate state before a token exists; `entitled`, `reason`, `error`, `nonce` |
 | discovery file `meliora-extensions.json` | per-launch `port` + `token`; `protocol: 2`, live `pid` required |
-| `POST /v1/voice/command {startVoice, stopVoice}` | open/close the desktop's mic; Wisper never opens its own |
+| `POST /v1/transcribe` | one finished 16 kHz mono WAV per turn; Wisper captures locally, the desktop transcribes |
 | `WS /v1/voice/events?token=` | `voiceLevel` (~60 Hz), `transcriptInterim`, `transcriptFinal`, `assistantPhase`; first frame is `hello` (`meliora-wisper`) |
 | `POST /v1/inference/chat {target: brain, stream: false}` | one polish call per dictation with the cleanup system prompt |
 | `POST /v1/risk` | one advisory observation when the desktop serves while refusing; evidence only (status + capabilities), nonce-bound |
@@ -25,8 +25,9 @@ both — not a second contract.
   in Wisper's own `styles.json`; the desktop's settings are read-only context.
 - **No Brain address.** The `brain` target is a capability (`POST
   /v1/inference/chat`), never a URL. Wisper never dials the Brain directly.
-- **No audio in either direction.** Levels and text cross the loopback
-  socket; samples and API keys have no path to the wire.
+- **One clip on `/v1/transcribe`, no samples on the socket.** Levels and text
+  cross the WebSocket; the finished WAV takes the batch route. API keys have
+  no path to either.
 - **No `/v1/openai` fallback.** A `503` on the Brain means the pill says so.
   A client that asked for on-device inference must not be handed the network
   because it happened to be available.
