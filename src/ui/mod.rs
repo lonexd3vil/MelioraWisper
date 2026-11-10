@@ -1,12 +1,14 @@
 //! MelioraWisper's pill, drawn by the GPU.
 //!
-//! The pill is a notch, not a panel. At rest it is a 64 × 18 capsule with one
+//! The pill is a notch, not a panel. At rest it is a 68 × 20 capsule with one
 //! mic glyph — closed and quiet, so it reads as a mark rather than a banner.
-//! Hovering anywhere in its window opens it to 100 × 32 and reveals the three
+//! Hovering anywhere in its window opens it to 106 × 34 and reveals the three
 //! options (dictate, history, settings), and hovering an option names it.
-//! Dictating opens it to 168 × 38 with a live waveform and two round buttons:
+//! Dictating opens it to 220 × 44 with a live waveform and two round buttons:
 //! ✓ commits (paste into the focused field, keep the text on the clipboard),
-//! ✕ discards.
+//! ✕ discards. When the words go off to be polished the tape folds into a
+//! loading ring, because the microphone is closed and there is no waveform left
+//! to tell the truth with.
 //!
 //! The native window is one fixed 300 × 64 transparent frame and the card
 //! grows inside it, bottom-centred, so nothing resizes a native edge on hover.
@@ -50,12 +52,12 @@ use crate::ui::settings::{SettingsApp, Tab};
 /// while they are hidden reads as a bar over the window behind it. The card is
 /// a filled capsule at every size, so shrinking it shrinks what is drawn, not
 /// just the empty space inside it.
-pub const REST: (f32, f32) = (64., 18.);
-pub const HOVER: (f32, f32) = (100., 32.);
-pub const LIVE: (f32, f32) = (208., 40.);
+pub const REST: (f32, f32) = (68., 20.);
+pub const HOVER: (f32, f32) = (106., 34.);
+pub const LIVE: (f32, f32) = (220., 44.);
 /// A notice gets three lines: the desktop's refusal sentences are long, and a
 /// notch that truncates them mid-word is not an honest status.
-pub const NOTICE: (f32, f32) = (232., 52.);
+pub const NOTICE: (f32, f32) = (244., 56.);
 
 /// How long a shape change takes. Short enough to feel like a response, long
 /// enough to read as one movement rather than a jump.
@@ -114,7 +116,7 @@ const WAVE_PITCH: f32 = 4.;
 /// How many columns fit, and the one extra that is always emerging past the
 /// right edge: the tape is drawn a whole column wider than its window, so a new
 /// reading can arrive without leaving a hole at the end of the row.
-const WAVE_VISIBLE: usize = 24;
+const WAVE_VISIBLE: usize = 26;
 const WAVE_COLUMNS: usize = WAVE_VISIBLE + 1;
 const WAVE_VIEW: f32 = WAVE_PITCH * WAVE_VISIBLE as f32;
 /// The dot left of the tape that says the microphone is open, and the gap it
@@ -125,12 +127,12 @@ const WAVE_GAP: f32 = 4.;
 /// The column each bar is drawn in. A bar is mirrored about that column's
 /// middle line — it grows equally up and down, the way a waveform does — and
 /// the space above and below is what a contour mark needs.
-const WAVE_COLUMN: f32 = 30.;
+const WAVE_COLUMN: f32 = 34.;
 /// The shortest bar, and how much height full scale adds to it. The mirroring
 /// and the contour marks both read from these, so a tall voice still leaves the
 /// column its cap room.
 const BAR_MIN: f32 = 3.;
-const BAR_SPAN: f32 = 15.;
+const BAR_SPAN: f32 = 18.;
 const CAP_HEIGHT: f32 = 1.5;
 const CAP_GAP: f32 = 1.6;
 /// How often the tape takes a reading: fast enough that a syllable is a shape
@@ -142,6 +144,23 @@ const SLICE_SECONDS: f32 = 0.055;
 /// comma never swaps the tape out; short enough to still read as a pause.
 const IDLE_AFTER: Duration = Duration::from_millis(700);
 const IDLE_SECONDS: f32 = 0.25;
+
+/// The loading ring the tape folds into while the words are being polished: the
+/// radius the columns travel to, the dot they shrink to, and how long the fold
+/// takes. The ring is the same columns, so nothing is swapped in — the row bends
+/// into a circle and starts orbiting.
+const RING_RADIUS: f32 = 13.5;
+const RING_DOT: f32 = 2.4;
+const RING_DOT_SPAN: f32 = 1.6;
+const RING_ALPHA: f32 = 232.0;
+const COLLAPSE_SECONDS: f32 = 0.22;
+/// How much of the ring's circumference the orbiting light covers: a narrow head
+/// with a long tail reads as a spinner rather than a pulse.
+const RING_HEAD: f32 = 0.16;
+/// The loading light's speed, as a multiple of the arc's own half-hertz phase:
+/// 1.6 turns it a little faster than once a second. Quick enough to read as
+/// work, slow enough that it never looks impatient.
+const RING_SPIN: f32 = 1.6;
 
 const INK: u32 = 0xf1f2f7;
 const INK_3: u32 = 0x858994;
@@ -193,12 +212,16 @@ impl Feature {
     }
 }
 
-/// One column of the tape: how loud the microphone was in that slice, and where
-/// that sound sat in the spectrum, kept so the row can be coloured.
+/// One column of the tape: how loud the microphone was in that slice, where that
+/// sound sat in the spectrum, and how high the voice was — kept so the row can be
+/// coloured by both.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Slice {
     level: f32,
     band: f32,
+    /// The fundamental, mapped to 0 at the bottom of a voice and 1 at the top;
+    /// 0.5 is unvoiced, so a consonant has a colour without claiming a pitch.
+    pitch: f32,
 }
 
 struct Notice {
@@ -234,6 +257,8 @@ pub struct WisperApp {
     last_app: String,
     levels: [f32; 5],
     rms: f32,
+    /// The voice's fundamental in Hz from the last frame, 0 when unvoiced.
+    pitch: f32,
     is_speaking: bool,
     /// The tape: the last second of readings, oldest first. The last entry is
     /// the live edge, eased toward the meter every frame until its slice is
@@ -248,6 +273,9 @@ pub struct WisperApp {
     /// 0 while the tape is live, 1 when the row is the resting arc. Eased, so a
     /// silence settles into the arc instead of swapping one waveform for another.
     idle: f32,
+    /// 0 while the row is a row, 1 when it has folded into the loading ring.
+    /// Eased on its own clock, so the fold is one movement out of the arc.
+    collapse: f32,
     /// When a meter frame with audio behind it last arrived. A live turn's
     /// meter is the only source it has, and a pause in the words is the absence
     /// of those frames rather than a flat one from somewhere else.
@@ -297,12 +325,14 @@ impl WisperApp {
             last_app: String::new(),
             levels: [0.0; 5],
             rms: 0.0,
+            pitch: 0.0,
             is_speaking: false,
             tape: resting_tape(),
             slice: 0.0,
             bars_at: None,
             pulse: 0.0,
             idle: 1.0,
+            collapse: 0.0,
             heard_at: None,
             hands_free: false,
             hovering: false,
@@ -785,10 +815,12 @@ impl WisperApp {
                     rms,
                     bands,
                     is_speaking,
+                    pitch,
                 } = frame;
                 self.levels = bands;
                 self.rms = rms;
                 self.is_speaking = is_speaking;
+                self.pitch = pitch;
             }
             UiEvent::Interim(text) => {
                 self.interim = text;
@@ -804,6 +836,8 @@ impl WisperApp {
                 self.tape = resting_tape();
                 self.slice = 0.0;
                 self.idle = 1.0;
+                self.collapse = 0.0;
+                self.pitch = 0.0;
             }
             UiEvent::Dictation(DictationEvent::HandsFree { on }) => {
                 self.hands_free = on;
@@ -972,9 +1006,17 @@ impl WisperApp {
         let step = 1.0 - (-elapsed / IDLE_SECONDS).exp();
         self.idle += (if silent { 1.0 } else { 0.0 } - self.idle) * step;
 
+        // Polishing closes the microphone, so the row has nothing left to say
+        // about the room: it folds into the ring and the ring does the talking.
+        // The fold runs on its own clock so it starts from the arc it settled
+        // into, not from a jump.
+        let working = self.core.dictation.phase() == TurnPhase::Polishing;
+        let fold = 1.0 - (-elapsed / COLLAPSE_SECONDS).exp();
+        self.collapse += (if working { 1.0 } else { 0.0 } - self.collapse) * fold;
+
         // The newest column is the microphone now, eased just enough that the
         // edge reads as a level rather than as noise.
-        let reading = reading(&self.levels, self.rms);
+        let reading = reading(&self.levels, self.rms, self.pitch);
         let live = {
             let edge = self.tape.last_mut().expect("the tape is never empty");
             let step = 1.0 - (-elapsed / 0.045).exp();
@@ -1003,16 +1045,49 @@ impl WisperApp {
     /// light runs through the arc, because the mic is closed then and the arc is
     /// the only truthful motion it has.
     fn waveform(&self, polishing: bool) -> AnyElement {
-        let columns: Vec<AnyElement> = wave_columns(&self.tape, self.idle, self.pulse, polishing)
-            .into_iter()
-            .map(column_element)
-            .collect();
+        // One resolved row, drawn two ways: as the tape, or — once the words are
+        // being polished — as the same columns folded into a ring.
+        let resolved = wave_columns(&self.tape, self.idle, self.pulse, polishing);
         let rest = if polishing {
             1.0
         } else {
             self.idle.clamp(0.0, 1.0)
         };
-        let offset = scroll_offset(self.slice, rest);
+        let row: AnyElement = if self.collapse > 0.001 {
+            div()
+                .relative()
+                .w(px(WAVE_VIEW))
+                .h(px(WAVE_COLUMN))
+                .overflow_hidden()
+                .children(
+                    folded_columns(&resolved, self.pulse, self.collapse)
+                        .into_iter()
+                        .map(folded_element),
+                )
+                .into_any_element()
+        } else {
+            let columns: Vec<AnyElement> = resolved.into_iter().map(column_element).collect();
+            let offset = scroll_offset(self.slice, rest);
+            div()
+                .relative()
+                .w(px(WAVE_VIEW))
+                .h(px(WAVE_COLUMN))
+                .overflow_hidden()
+                // The row is a column wider than its window and is slid left
+                // by the fraction of the slice already spent, so a reading
+                // arrives continuously instead of every 55 ms.
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-offset))
+                        .top(px(0.))
+                        .flex()
+                        .items_center()
+                        .gap(px(WAVE_PITCH - WAVE_BAR))
+                        .children(columns),
+                )
+                .into_any_element()
+        };
         let speaking = self.is_speaking || self.hands_free;
         div()
             .flex()
@@ -1028,26 +1103,7 @@ impl WisperApp {
                             | if speaking { 0xf2 } else { 0xb0 },
                     )),
             )
-            .child(
-                div()
-                    .relative()
-                    .w(px(WAVE_VIEW))
-                    .h(px(WAVE_COLUMN))
-                    .overflow_hidden()
-                    // The row is a column wider than its window and is slid left
-                    // by the fraction of the slice already spent, so a reading
-                    // arrives continuously instead of every 55 ms.
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(-offset))
-                            .top(px(0.))
-                            .flex()
-                            .items_center()
-                            .gap(px(WAVE_PITCH - WAVE_BAR))
-                            .children(columns),
-                    ),
-            )
+            .child(row)
             .into_any_element()
     }
 
@@ -1168,13 +1224,29 @@ fn centroid(levels: &[f32; 5]) -> f32 {
 /// Loudness is the strongest band rather than the mean, so a word that lives in
 /// one band still moves the row; the power curve lifts a quiet voice into view
 /// without inventing level for silence, which is what the resting arc is for.
-fn reading(levels: &[f32; 5], rms: f32) -> Slice {
+fn reading(levels: &[f32; 5], rms: f32, pitch: f32) -> Slice {
     let strongest = levels.iter().copied().fold(0.0, f32::max).clamp(0.0, 1.0);
     let presence = 0.65 + 0.35 * rms.clamp(0.0, 1.0);
     Slice {
         level: (strongest.powf(0.8) * presence).clamp(0.0, 1.0),
         band: centroid(levels),
+        pitch: tone_of(pitch),
     }
+}
+
+/// Where a fundamental sits on the row's 0–1 tone scale.
+///
+/// Log-spaced over 80–400 Hz, because pitch is heard in octaves and not in
+/// hertz: an octave up is the same distance everywhere on the row. No pitch is
+/// 0.5, the middle of the scale, so an unvoiced consonant has a colour without
+/// claiming a note.
+fn tone_of(pitch_hz: f32) -> f32 {
+    if pitch_hz <= 0.0 {
+        return 0.5;
+    }
+    const LOW_HZ: f32 = 80.0;
+    const HIGH_HZ: f32 = 400.0;
+    ((pitch_hz / LOW_HZ).log2() / (HIGH_HZ / LOW_HZ).log2()).clamp(0.0, 1.0)
 }
 
 /// The row with no audio behind it: a smooth arc, tallest in the middle.
@@ -1262,6 +1334,7 @@ fn resting_tape() -> [Slice; WAVE_COLUMNS] {
     std::array::from_fn(|index| Slice {
         level: arc_at(index as f32 / (WAVE_COLUMNS - 1) as f32),
         band: 0.5,
+        pitch: 0.5,
     })
 }
 
@@ -1317,13 +1390,14 @@ fn wave_columns(
             let level = (tape_level(tape, index) * (1.0 - rest) + arc * rest).clamp(0.0, 1.0);
             let peak = (contour[index] * (1.0 - rest) + arc * rest).clamp(0.0, 1.0);
             let band = (cell.band * (1.0 - rest) + 0.5 * rest).clamp(0.0, 1.0);
+            let pitch = (cell.pitch * (1.0 - rest) + 0.5 * rest).clamp(0.0, 1.0);
             // The tape fades out towards its oldest end and is brightest at the
             // live edge, so the row reads as flowing in rather than as a chart
             // that happens to be moving. The arc, being still, is dimmed at both
             // ends instead: it has no direction to show.
             let tail = 0.4 + 0.6 * position;
             let soft = 0.55 + 0.45 * (std::f32::consts::PI * position).sin();
-            column_of(level, band, peak, tail * (1.0 - rest) + soft * rest)
+            column_of(level, band, pitch, peak, tail * (1.0 - rest) + soft * rest)
         })
         .collect()
 }
@@ -1331,15 +1405,23 @@ fn wave_columns(
 /// One column's geometry and colour: the bar mirrored about the middle line,
 /// filled from the colour of the band it came from, and its contour marks when
 /// the peak still stands clear of the bar. `fade` dims the ends of the window.
-fn column_of(level: f32, band: f32, contour: f32, fade: f32) -> Column {
+fn column_of(level: f32, band: f32, pitch: f32, contour: f32, fade: f32) -> Column {
     let level = level.clamp(0.0, 1.0);
     let fade = fade.clamp(0.0, 1.0);
+    let tone = pitch.clamp(0.0, 1.0);
     let (height, top, _) = bar_edges(level);
     Column {
         top,
         height,
-        lit: mix(MINT_LIGHT, MINT_PALE, band),
-        deep: mix(MINT_DEEP, MINT_LIGHT, band * 0.85),
+        // The spectrum owns most of the colour; intonation tilts it, so a rising
+        // voice brightens towards pale mint and a low one fills from a deeper
+        // teal. Two features, one bar, nothing extra to draw.
+        lit: mix(mix(MINT_LIGHT, MINT_PALE, band), MINT_PALE, 0.3 * tone),
+        deep: mix(
+            mix(MINT_DEEP, MINT_LIGHT, band * 0.85),
+            MINT_DEEP,
+            0.3 * (1.0 - tone),
+        ),
         alpha: ((110.0 + 154.0 * level) * fade).clamp(0.0, 240.0) as u32,
         cap: (contour > level + 0.12).then(|| Caps {
             above: cap_top(contour, true),
@@ -1371,6 +1453,90 @@ fn column_element(column: Column) -> AnyElement {
             .child(cap_mark(caps.below, caps.alpha));
     }
     cell.into_any_element()
+}
+
+/// One column on its way into the loading ring: where it sits, how big it is, and
+/// how bright. At collapse 0 these are exactly the tape's own columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Folded {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    lit: u32,
+    deep: u32,
+    alpha: u32,
+}
+
+/// The row folded into the loading ring.
+///
+/// The ring is made of the tape's own columns: each one leaves its place in the
+/// row, travels to a point on a circle and shrinks to a dot, so the waveform
+/// bends into a spinner instead of being replaced by one. The light that orbits
+/// it is the working light of the resting arc, wrapped onto the circle: it says
+/// the words are being worked on with a position rather than a pulse, and a
+/// position cannot be mistaken for a level.
+fn folded_columns(columns: &[Column], phase: f32, collapse: f32) -> Vec<Folded> {
+    let fold = collapse.clamp(0.0, 1.0);
+    let count = columns.len().max(1);
+    let step = std::f32::consts::TAU / count as f32;
+    columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let level = ((column.height - BAR_MIN) / BAR_SPAN).clamp(0.0, 1.0);
+            let angle = step * index as f32 - std::f32::consts::FRAC_PI_2;
+            let ring_x = WAVE_VIEW / 2.0 + RING_RADIUS * angle.cos();
+            let ring_y = WAVE_COLUMN / 2.0 + RING_RADIUS * angle.sin();
+            let row_x = WAVE_BAR / 2.0 + WAVE_PITCH * index as f32;
+            let row_y = column.top + column.height / 2.0;
+            // A dot is square: the bar's width becomes its height too, so the
+            // column shrinks to one point instead of to a line.
+            let dot = RING_DOT + RING_DOT_SPAN * level;
+            let width = WAVE_BAR + (dot - WAVE_BAR) * fold;
+            let height = column.height + (dot - column.height) * fold;
+            let x = row_x + (ring_x - row_x) * fold;
+            let y = row_y + (ring_y - row_y) * fold;
+            let head = ring_head(index as f32 / count as f32, phase);
+            let alpha = column.alpha as f32 * (1.0 - fold) + head * RING_ALPHA * fold;
+            Folded {
+                left: x - width / 2.0,
+                top: y - height / 2.0,
+                width,
+                height,
+                lit: column.lit,
+                deep: column.deep,
+                alpha: alpha.clamp(0.0, 255.0) as u32,
+            }
+        })
+        .collect()
+}
+
+/// How bright one point of the ring is while the loading light passes it: a
+/// narrow gaussian around the head, wrapped at the seam so the light does not
+/// blink out where the circle closes.
+fn ring_head(position: f32, phase: f32) -> f32 {
+    let head = (phase * RING_SPIN / std::f32::consts::TAU).rem_euclid(1.0);
+    let distance = (position - head).abs();
+    let distance = distance.min(1.0 - distance);
+    (0.22 + 0.78 * (-(distance / RING_HEAD).powi(2)).exp()).clamp(0.0, 1.0)
+}
+
+/// One folded column as a picture: a bar, or the dot it becomes on the ring.
+fn folded_element(folded: Folded) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(folded.left))
+        .top(px(folded.top))
+        .w(px(folded.width))
+        .h(px(folded.height))
+        .rounded(px(folded.width / 2.0))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(rgba((folded.lit << 8) | folded.alpha), 0.),
+            linear_color_stop(rgba((folded.deep << 8) | folded.alpha), 1.),
+        ))
+        .into_any_element()
 }
 
 /// One contour mark, above the bar or below it.
@@ -1604,6 +1770,7 @@ mod tests {
             Slice {
                 level: 0.9,
                 band: 0.7,
+                pitch: 0.5,
             },
         );
         assert_eq!(tape[0].level, 0.01, "the oldest reading left the row");
@@ -1639,6 +1806,7 @@ mod tests {
         tape[10] = Slice {
             level: 0.8,
             band: 0.5,
+            pitch: 0.5,
         };
         let contour = contour_of(&tape);
         for (index, peak) in contour.iter().enumerate().take(12).skip(9) {
@@ -1707,17 +1875,119 @@ mod tests {
 
     #[test]
     fn a_frame_is_paler_higher_up_the_spectrum() {
-        let low = reading(&[0.9, 0.0, 0.0, 0.0, 0.0], 0.9);
-        let high = reading(&[0.0, 0.0, 0.0, 0.0, 0.9], 0.9);
+        let low = reading(&[0.9, 0.0, 0.0, 0.0, 0.0], 0.9, 0.0);
+        let high = reading(&[0.0, 0.0, 0.0, 0.0, 0.9], 0.9, 0.0);
         assert!((low.level - high.level).abs() < 0.001, "same loudness");
         assert!(low.band < 0.05 && high.band > 0.95, "{low:?} {high:?}");
-        let quiet = reading(&[0.1, 0.0, 0.0, 0.0, 0.0], 0.1);
+        let quiet = reading(&[0.1, 0.0, 0.0, 0.0, 0.0], 0.1, 0.0);
         assert!(quiet.level < low.level, "a quiet frame is a short column");
-        assert_eq!(reading(&[0.0; 5], 0.0).level, 0.0, "silence is silence");
+        assert_eq!(
+            reading(&[0.0; 5], 0.0, 0.0).level,
+            0.0,
+            "silence is silence"
+        );
         assert!(
-            reading(&[0.0; 5], 0.0).band.is_finite(),
+            reading(&[0.0; 5], 0.0, 0.0).band.is_finite(),
             "silence has a colour"
         );
+    }
+
+    #[test]
+    fn intonation_is_an_octave_scale_with_an_unvoiced_middle() {
+        assert_eq!(tone_of(0.0), 0.5, "no pitch sits in the middle");
+        assert_eq!(tone_of(80.0), 0.0, "the bottom of a voice");
+        assert_eq!(tone_of(400.0), 1.0, "the top of it");
+        // An octave is the same distance everywhere, which is how it is heard.
+        let low = tone_of(160.0) - tone_of(80.0);
+        let high = tone_of(320.0) - tone_of(160.0);
+        assert!((low - high).abs() < 0.001, "{low} and {high}");
+        assert!(
+            tone_of(120.0) < tone_of(300.0),
+            "a higher voice is brighter"
+        );
+        assert_eq!(tone_of(20.0), 0.0, "below the range it clamps");
+        assert_eq!(tone_of(900.0), 1.0, "and above it too");
+    }
+
+    #[test]
+    fn pitch_moves_the_colour_but_not_the_height() {
+        let low = column_of(0.6, 0.5, 0.0, 0.6, 1.0);
+        let high = column_of(0.6, 0.5, 1.0, 0.6, 1.0);
+        assert_eq!(low.height, high.height, "intonation is not loudness");
+        assert_ne!(low.deep, high.deep, "a low voice fills deeper");
+        assert_ne!(low.lit, high.lit, "and a high one lifts the bright end");
+    }
+
+    #[test]
+    fn the_row_folds_into_a_ring_and_comes_back() {
+        let tape = resting_tape();
+        let columns = wave_columns(&tape, 1.0, 0.0, true);
+        let row: Vec<Folded> = folded_columns(&columns, 0.0, 0.0);
+        assert_eq!(row.len(), columns.len(), "the fold keeps every column");
+        for (index, (folded, column)) in row.iter().zip(columns.iter()).enumerate() {
+            assert!(
+                (folded.left - WAVE_PITCH * index as f32).abs() < 0.001,
+                "column {index} left the row"
+            );
+            assert!((folded.height - column.height).abs() < 0.001);
+            assert_eq!(folded.alpha, column.alpha);
+        }
+
+        // Folded all the way, every dot is the same distance from the centre,
+        // and nothing has escaped its column of the card.
+        let ring = folded_columns(&columns, 1.7, 1.0);
+        let centre = (WAVE_VIEW / 2.0, WAVE_COLUMN / 2.0);
+        for folded in &ring {
+            let x = folded.left + folded.width / 2.0;
+            let y = folded.top + folded.height / 2.0;
+            let radius = ((x - centre.0).powi(2) + (y - centre.1).powi(2)).sqrt();
+            assert!(
+                (radius - RING_RADIUS).abs() < 0.01,
+                "a dot sat {radius} from the centre"
+            );
+            assert!(
+                (folded.width - folded.height).abs() < 0.001,
+                "a dot is square"
+            );
+            assert!(folded.width >= RING_DOT && folded.width <= RING_DOT + RING_DOT_SPAN);
+            assert!(folded.left >= 0.0 && folded.left + folded.width <= WAVE_VIEW);
+            assert!(folded.top >= 0.0 && folded.top + folded.height <= WAVE_COLUMN);
+            assert!(folded.alpha <= 255);
+        }
+
+        // Halfway, every column is between the two: no jump, and no NaN.
+        for folded in folded_columns(&columns, 0.9, 0.5) {
+            assert!(folded.left.is_finite() && folded.top.is_finite());
+            assert!(folded.width.is_finite() && folded.height.is_finite());
+        }
+    }
+
+    #[test]
+    fn the_loading_light_orbits_the_ring() {
+        let head = |phase: f32| {
+            let mut best = (0.0, 0.0);
+            for step in 0..=60 {
+                let position = step as f32 / 60.0;
+                let alpha = ring_head(position, phase);
+                if alpha > best.0 {
+                    best = (alpha, position);
+                }
+            }
+            best.1
+        };
+        assert!(head(0.0) < 0.1, "the light starts at the seam");
+        let quarter = head(std::f32::consts::TAU * 0.5 / RING_SPIN);
+        assert!(quarter > 0.4, "and travels: it was at {quarter}");
+        // It wraps rather than blinking out where the circle closes.
+        assert!(
+            ring_head(1.0, 0.0) > 0.9,
+            "the seam is one point, not an edge"
+        );
+        assert!(ring_head(0.0, 0.0) > 0.9);
+        // And the tail is always somewhere: the ring is never invisible.
+        for step in 0..=20 {
+            assert!(ring_head(step as f32 / 20.0, 2.2) >= 0.22);
+        }
     }
 
     #[test]
