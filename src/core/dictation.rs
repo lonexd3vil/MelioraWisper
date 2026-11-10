@@ -18,7 +18,7 @@ pub const DOUBLE_PRESS_MS: u64 = 260;
 /// forever. After this long the turn gives up and says so.
 pub const FINAL_TIMEOUT_MS: u64 = 20_000;
 
-use crate::core::bridge::Bridge;
+use crate::core::bridge::{Bridge, BridgeError};
 use crate::core::dictionary::Dictionary;
 use crate::core::inserter::{plan_insert, refusal_message, InsertPlan};
 use crate::core::polish::{apply_dictionary, dictionary_hint, polish_system};
@@ -52,6 +52,14 @@ pub struct DictationManager {
     /// after it is measured from here, because "how long until my words
     /// appear" is asked from the moment the person finished speaking.
     stop_requested_at: Mutex<Option<Instant>>,
+    /// A release that has not settled yet: the microphone is closed, the take
+    /// is transcribed, and only the end of the turn waits out the double-press
+    /// window. A press in that window continues the turn instead of ending it.
+    release_pending: Mutex<bool>,
+    /// A transcript taken while a release was deciding, keyed by the epoch it
+    /// belongs to. A turn that continued spends a new epoch, so an early
+    /// transcript can never be used for words it did not hear.
+    early: Mutex<Option<(u64, Result<String, BridgeError>)>>,
     /// The app that was focused when the turn started. Looking it up at
     /// paste time would name Wisper itself after a click on the pill.
     target: Mutex<String>,
@@ -74,6 +82,8 @@ impl DictationManager {
             hands_free: Mutex::new(false),
             stop_epoch: Mutex::new(0),
             stop_requested_at: Mutex::new(None),
+            release_pending: Mutex::new(false),
+            early: Mutex::new(None),
             target: Mutex::new(String::new()),
             recorder: LocalRecorder::new(),
             chunks: Mutex::new(Vec::new()),
@@ -99,6 +109,8 @@ impl DictationManager {
             .stop_requested_at
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.set_release_pending(false);
+        *self.early.lock().unwrap_or_else(|error| error.into_inner()) = None;
         *self
             .chunks
             .lock()
@@ -186,36 +198,121 @@ impl DictationManager {
         });
     }
 
-    /// Hotkey released: stop the mic. The committed line arrives on the socket
-    /// and `on_final` runs the rest.
+    /// Stop the capture and finish the turn the current epoch started.
     pub fn stop(self: &Arc<Self>) {
-        let this = Arc::clone(self);
-        std::thread::spawn(move || {
-            let stopping = Instant::now();
-            let wav = match this.recorder.stop() {
-                Ok(wav) => wav,
-                Err(error) => {
-                    *this.phase.lock().unwrap() = TurnPhase::Idle;
-                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                        message: error,
-                    }));
-                    return;
-                }
-            };
-            let microphone = stopping.elapsed();
-            let transcribing = Instant::now();
-            let selected = crate::core::models::read_stt_model(&this.store);
-            let result = Bridge::connect(&this.data_root).and_then(|bridge| {
-                bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
-            });
-            // One line per turn: the microphone hand-back and the desktop's
-            // transcription, which are the two stages that never involve the
-            // pill. Polish logs its own, and the paste logs the rest, so a
-            // slow turn can be read stage by stage instead of guessed at.
+        self.finish_turn(self.epoch());
+    }
+
+    /// The release, as the state machine sees it now.
+    ///
+    /// The microphone goes back at once — nothing is held open through the
+    /// double-press window — and the take is transcribed while that window runs
+    /// down. Only the *end of the turn* waits: if a second press arrives, it
+    /// resumes capture onto the same take and spends a new epoch, which makes
+    /// the waiting transcript useless by construction. So the common single
+    /// release pays the window once, after everything that could be started has
+    /// started, instead of paying it in front of the microphone being freed and
+    /// the transcription being asked for.
+    fn settle_release(self: &Arc<Self>, epoch: u64) {
+        let pausing = Instant::now();
+        self.recorder.pause();
+        let microphone = pausing.elapsed();
+        let transcribing = Instant::now();
+        let early = self.transcribe_paused();
+        if early.is_some() {
+            // The same two stages a stop would log, measured from the pause that
+            // really happens at the release.
             eprintln!(
                 "meliora-wisper: turn timings: microphone {microphone:?}, transcribe {:?}",
                 transcribing.elapsed()
             );
+        }
+        *self.early.lock().unwrap_or_else(|error| error.into_inner()) =
+            early.map(|result| (epoch, result));
+
+        std::thread::sleep(Duration::from_millis(DOUBLE_PRESS_MS));
+        if self.epoch() != epoch {
+            // A second press continued the turn. This transcript is the first
+            // half of a sentence that is still being spoken.
+            return;
+        }
+        self.set_release_pending(false);
+        self.finish_turn(epoch);
+    }
+
+    /// Transcribe the paused take, if there is one. Used by the release, which
+    /// wants the words in flight before it knows whether it needs them.
+    fn transcribe_paused(&self) -> Option<Result<String, BridgeError>> {
+        let wav = self.recorder.paused_wav()?;
+        let selected = crate::core::models::read_stt_model(&self.store);
+        Some(Bridge::connect(&self.data_root).and_then(|bridge| {
+            bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
+        }))
+    }
+
+    /// Finish the turn [epoch] started: the words, then `on_final`.
+    ///
+    /// The early transcript is used only when it was taken under this same
+    /// epoch, which is exactly when the take has not changed since: a resumed
+    /// turn spends a new epoch, so its first half can never be mistaken for its
+    /// whole. Every exit re-checks the epoch, because a press can continue the
+    /// turn while a transcription is in flight.
+    fn finish_turn(self: &Arc<Self>, epoch: u64) {
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            if this.epoch() != epoch {
+                return;
+            }
+            let early = {
+                let mut slot = this.early.lock().unwrap_or_else(|error| error.into_inner());
+                match slot.as_ref() {
+                    Some((at, _)) if *at == epoch => slot.take().map(|(_, result)| result),
+                    _ => None,
+                }
+            };
+            // The paused take is not needed again once its transcript is in
+            // hand; keeping it would hold a minute of someone's speech in memory
+            // until the next turn started.
+            let used_early = early.is_some();
+            let result = match early {
+                Some(result) => result,
+                None => {
+                    let stopping = Instant::now();
+                    let wav = match this.recorder.stop() {
+                        Ok(wav) => wav,
+                        Err(error) => {
+                            *this.phase.lock().unwrap() = TurnPhase::Idle;
+                            (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                                message: error,
+                            }));
+                            return;
+                        }
+                    };
+                    let microphone = stopping.elapsed();
+                    let transcribing = Instant::now();
+                    let selected = crate::core::models::read_stt_model(&this.store);
+                    let result = Bridge::connect(&this.data_root).and_then(|bridge| {
+                        bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
+                    });
+                    // One line per turn: the microphone hand-back and the
+                    // desktop's transcription, which are the two stages that
+                    // never involve the pill. Polish logs its own, and the paste
+                    // logs the rest, so a slow turn can be read stage by stage.
+                    eprintln!(
+                        "meliora-wisper: turn timings: microphone {microphone:?}, transcribe {:?}",
+                        transcribing.elapsed()
+                    );
+                    result
+                }
+            };
+            if this.epoch() != epoch {
+                // A press continued the turn while the words were in flight; the
+                // capture holds every word of it, and the next stop finishes it.
+                return;
+            }
+            if used_early {
+                this.recorder.discard();
+            }
             match result {
                 Ok(text) => this.on_final(text, this.target(), false),
                 Err(error) => {
@@ -331,7 +428,8 @@ impl DictationManager {
         self.bump_epoch();
         self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
-        let _ = self.recorder.stop();
+        self.set_release_pending(false);
+        self.recorder.discard();
         (self.sink)(UiEvent::Dictation(DictationEvent::Cancelled));
     }
 
@@ -355,6 +453,30 @@ impl DictationManager {
 
     pub fn target(&self) -> String {
         self.target.lock().unwrap().clone()
+    }
+
+    /// Whether a release is still inside its double-press window.
+    fn release_pending(&self) -> bool {
+        *self
+            .release_pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn set_release_pending(&self, pending: bool) {
+        *self
+            .release_pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = pending;
+    }
+
+    /// Forget the stop clock: a turn that was continued is measured from the
+    /// release that ends it, not from the tap that paused it.
+    fn reset_stop_requested(&self) {
+        *self
+            .stop_requested_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
     /// Stamp the moment the turn was told to stop, once: a release that is
@@ -391,6 +513,35 @@ impl DictationManager {
     /// Hotkey down. Hold starts a turn; a second press on a live hold turn
     /// upgrades it to hands-free; hands-free finishes on the next press.
     pub fn press(self: &Arc<Self>) {
+        // A release has closed the microphone and is waiting out the
+        // double-press window: this press is the second tap, so the turn
+        // continues — the same take, hands-free — rather than a new one
+        // starting and the words so far being thrown away.
+        if press_continues(
+            self.phase(),
+            self.release_pending(),
+            self.recorder.is_paused(),
+        ) {
+            self.set_release_pending(false);
+            // Stand the deferred finish down, and give the turn a fresh clock:
+            // it is measured from the release that really ends it.
+            self.bump_epoch();
+            self.reset_stop_requested();
+            match self.recorder.resume() {
+                Ok(()) => self.set_hands_free(true),
+                Err(error) => {
+                    // The microphone will not reopen, so this turn cannot go on.
+                    self.bump_epoch();
+                    *self.phase.lock().unwrap() = TurnPhase::Idle;
+                    self.set_hands_free(false);
+                    self.recorder.discard();
+                    (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                        message: error,
+                    }));
+                }
+            }
+            return;
+        }
         match press_gesture(self.phase(), self.hands_free()) {
             Gesture::StartHold => {
                 self.set_hands_free(false);
@@ -415,15 +566,10 @@ impl DictationManager {
         // The release is when the person stopped speaking, so it starts the
         // clock — not the stop the double-press wait defers.
         self.mark_stop_requested();
+        self.set_release_pending(true);
         let epoch = self.bump_epoch();
         let this = Arc::clone(self);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(DOUBLE_PRESS_MS));
-            if this.epoch() != epoch {
-                return;
-            }
-            this.stop_now();
-        });
+        std::thread::spawn(move || this.settle_release(epoch));
     }
 
     /// Tray "Dictate" / a click on the mic: no key is held, so it starts
@@ -448,6 +594,7 @@ impl DictationManager {
 
     fn stop_now(self: &Arc<Self>) {
         self.mark_stop_requested();
+        self.set_release_pending(false);
         self.set_hands_free(false);
         let epoch = self.bump_epoch();
         self.stop();
@@ -467,7 +614,8 @@ impl DictationManager {
         // stream open would leave the recorder busy with a turn nobody is
         // listening to, and the next start would meet "a recording is already
         // in progress" with an orphan microphone still open.
-        let _ = self.recorder.stop();
+        self.set_release_pending(false);
+        self.recorder.discard();
         self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
         (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
@@ -697,6 +845,21 @@ pub fn press_gesture(phase: TurnPhase, hands_free: bool) -> Gesture {
     }
 }
 
+/// Whether a press continues a turn whose release has not finished yet.
+///
+/// A release closes the microphone and pauses the take, so between the release
+/// and the end of the double-press window the turn is *listening with nothing
+/// recording*. A press then is the second tap: it reopens the microphone onto
+/// the same take and the turn goes on hands-free. It is not an upgrade (there
+/// is nothing to upgrade) and must never start a new turn, which would throw
+/// away the words already captured.
+///
+/// Pure, like the gesture table it extends, so the rule is testable without a
+/// microphone.
+pub fn press_continues(phase: TurnPhase, release_pending: bool, paused: bool) -> bool {
+    phase == TurnPhase::Listening && (release_pending || paused)
+}
+
 pub fn release_gesture(phase: TurnPhase, hands_free: bool) -> Gesture {
     match phase {
         TurnPhase::Listening if !hands_free => Gesture::Stop,
@@ -757,6 +920,20 @@ mod tests {
     #[test]
     fn a_release_in_hands_free_mode_keeps_recording() {
         assert_eq!(release_gesture(TurnPhase::Listening, true), Gesture::Ignore);
+    }
+
+    #[test]
+    fn a_press_inside_the_double_press_window_continues_the_turn() {
+        // The microphone is paused and the release has not settled: continue.
+        assert!(press_continues(TurnPhase::Listening, true, true));
+        // The window has just closed but the take is still paused: still continue,
+        // rather than leave a turn listening with nothing recording.
+        assert!(press_continues(TurnPhase::Listening, false, true));
+        // A live turn with the microphone open is the ordinary second press.
+        assert!(!press_continues(TurnPhase::Listening, false, false));
+        // Nothing to continue once the words are being polished.
+        assert!(!press_continues(TurnPhase::Polishing, true, true));
+        assert!(!press_continues(TurnPhase::Idle, true, true));
     }
 
     #[test]
