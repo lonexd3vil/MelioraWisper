@@ -569,6 +569,7 @@ impl WisperApp {
             let inserted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::host::insert_text(&text)
             }));
+            eprintln!("meliora-wisper: the paste step answered: {inserted:?}");
             let displaced = match inserted {
                 Ok(Ok(displaced)) => displaced,
                 Ok(Err(message)) => {
