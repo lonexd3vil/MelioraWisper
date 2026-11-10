@@ -416,7 +416,10 @@ impl WisperApp {
             // frontmost app. A `Normal` window of an unbundled process never
             // becomes key, so it painted and then ignored every click.
             kind: WindowKind::PopUp,
-            is_resizable: false,
+            // The person asked for a window they can move and grow; a
+            // fixed-size window reads as a bug even when the scroll container
+            // is doing the honest work.
+            is_resizable: true,
             is_minimizable: false,
             is_movable: true,
             window_background: WindowBackgroundAppearance::Transparent,
