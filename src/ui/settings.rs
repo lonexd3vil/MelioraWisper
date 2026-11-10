@@ -658,6 +658,12 @@ impl SettingsApp {
                     .flex_col()
                     .flex_1()
                     .gap(px(1.))
+                    // No titlebar to grab, so the header is the handle: a
+                    // panel that follows the pointer also has to be movable
+                    // by hand, not pinned to the centre it opened at.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.start_window_move()
+                    })
                     .child(
                         div()
                             .text_size(px(14.))

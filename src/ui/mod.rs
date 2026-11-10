@@ -434,6 +434,16 @@ impl WisperApp {
             view
         });
         if let Ok(handle) = opened {
+            // Opening a panel is a summon too: it belongs on the screen the
+            // pointer is on, not on the display the process started from.
+            let _ = handle.update(cx, |_, window, _| {
+                crate::host::place_at_pointer(
+                    window,
+                    settings::WIDTH,
+                    settings::HEIGHT,
+                    crate::host::Placement::Centred,
+                )
+            });
             self.settings = Some(handle.into());
             crate::host::remove_window_shadow();
             // Accessory app: the new window is not key until the app is

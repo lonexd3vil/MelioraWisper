@@ -170,6 +170,16 @@ fn main() {
                     match event {
                         UiEvent::Shell(ShellEvent::Press) => {
                             host::unhide();
+                            // The chord is pressed where the eyes are: bring
+                            // the pill to that display before it speaks.
+                            let _ = any_window.update(cx, |_, window, _| {
+                                host::place_at_pointer(
+                                    window,
+                                    ui::WINDOW_W,
+                                    ui::WINDOW_H,
+                                    host::Placement::AboveDock,
+                                )
+                            });
                             let _ = view.update(cx, |view, cx| view.press(cx));
                         }
                         UiEvent::Shell(ShellEvent::Release) => {
@@ -177,6 +187,14 @@ fn main() {
                         }
                         UiEvent::Shell(ShellEvent::Toggle) => {
                             host::unhide();
+                            let _ = any_window.update(cx, |_, window, _| {
+                                host::place_at_pointer(
+                                    window,
+                                    ui::WINDOW_W,
+                                    ui::WINDOW_H,
+                                    host::Placement::AboveDock,
+                                )
+                            });
                             let _ = view.update(cx, |view, cx| view.toggle(cx));
                         }
                         UiEvent::Shell(ShellEvent::ShowSettings) => {
@@ -213,7 +231,5 @@ fn main() {
                 }
             })
             .detach();
-
-            let _ = any_window;
         });
 }

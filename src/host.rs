@@ -294,6 +294,152 @@ fn ns_window(window: &gpui::Window) -> Option<*mut objc2::runtime::AnyObject> {
     (!ns.is_null()).then_some(ns)
 }
 
+/// Where a window should sit when it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// Bottom-centred, clear of the Dock or taskbar — the pill's notch.
+    AboveDock,
+    /// Centred in the visible area — a panel that follows the eyes.
+    Centred,
+}
+
+/// Move a window onto the display the pointer is on.
+///
+/// GPUI 0.2 can create a window at a size and origin but cannot move one
+/// afterwards, so this asks the host's window server directly: AppKit's
+/// `setFrameOrigin`, Win32's `SetWindowPos`. The pointer is the only honest
+/// answer to "which screen is the user on" — the primary display is where the
+/// process launched, not where the eyes are. Returns false when the host will
+/// not say, leaving the frame where it was.
+#[cfg(target_os = "macos")]
+pub fn place_at_pointer(
+    window: &gpui::Window,
+    width: f32,
+    height: f32,
+    placement: Placement,
+) -> bool {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    let Some(ns_window) = ns_window(window) else {
+        return false;
+    };
+    unsafe {
+        // Both spaces are AppKit's: points, origin bottom-left, y up.
+        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return false;
+        }
+        let count: usize = msg_send![screens, count];
+        let mut chosen: *mut AnyObject = std::ptr::null_mut();
+        for index in 0..count {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+            if screen.is_null() {
+                continue;
+            }
+            let frame: CGRect = msg_send![screen, frame];
+            if cursor.x >= frame.origin.x
+                && cursor.x < frame.origin.x + frame.size.width
+                && cursor.y >= frame.origin.y
+                && cursor.y < frame.origin.y + frame.size.height
+            {
+                chosen = screen;
+                break;
+            }
+        }
+        if chosen.is_null() {
+            return false;
+        }
+        // `visibleFrame` is the display minus the menu bar and the Dock, so its
+        // origin.y is the Dock's height on this screen — different on every
+        // monitor once the Dock is not at the bottom of the primary one.
+        let visible: CGRect = msg_send![chosen, visibleFrame];
+        let width = f64::from(width);
+        let height = f64::from(height);
+        let x = visible.origin.x + (visible.size.width - width) / 2.0;
+        let y = match placement {
+            Placement::AboveDock => visible.origin.y + f64::from(crate::ui::GAP_ABOVE_DOCK),
+            Placement::Centred => visible.origin.y + (visible.size.height - height) / 2.0,
+        };
+        let origin = CGPoint { x, y };
+        let _: () = msg_send![ns_window, setFrameOrigin: origin];
+    }
+    true
+}
+
+/// Windows answer: the monitor under the cursor, in physical pixels, with the
+/// taskbar already excluded by `rcWork`.
+#[cfg(target_os = "windows")]
+pub fn place_at_pointer(
+    window: &gpui::Window,
+    width: f32,
+    height: f32,
+    placement: Placement,
+) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetMonitorInfoW, MonitorFromPoint, SetWindowPos, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return false;
+    }
+    let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return false;
+    }
+    let work = info.rcWork;
+    let scale = (f64::from(unsafe { GetDpiForWindow(hwnd) }) / 96.0).max(1.0);
+    let width = f64::from(width) * scale;
+    let height = f64::from(height) * scale;
+    let width_px = f64::from(work.right - work.left);
+    let height_px = f64::from(work.bottom - work.top);
+    let x = f64::from(work.left) + (width_px - width) / 2.0;
+    let y = match placement {
+        Placement::AboveDock => {
+            f64::from(work.bottom) - height - f64::from(crate::ui::GAP_ABOVE_DOCK) * scale
+        }
+        Placement::Centred => f64::from(work.top) + (height_px - height) / 2.0,
+    };
+    let moved = unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x as i32,
+            y as i32,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+    moved != 0
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn place_at_pointer(
+    _window: &gpui::Window,
+    _width: f32,
+    _height: f32,
+    _placement: Placement,
+) -> bool {
+    false
+}
+
 /// Whether the pointer is over the card, which sits bottom-centred in the
 /// window's fixed frame.
 ///
