@@ -1010,23 +1010,33 @@ fn write_clipboard(text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Send the paste keystroke: Cmd+V on macOS, Ctrl+V elsewhere.
+///
+/// macOS posts the key itself instead of going through `enigo`, whose backend
+/// resolves `Key::Unicode('v')` against the text input source
+/// (`TSMGetInputSourceProperty`). TSM asserts it is on the main queue, and this
+/// runs on the paste worker — the assertion is a SIGTRAP, which takes the whole
+/// process down *before* any keystroke is posted. Every crash report this app
+/// has written carries that frame, and because the clipboard is written first,
+/// the person is left with the dictation on the clipboard and no app to paste
+/// into. A CoreGraphics keyboard event with the Command flag asks the window
+/// server to deliver Cmd+V to whatever is focused, consults neither the input
+/// source nor the keyboard layout, and is safe from the worker that has already
+/// waited for the target's focus.
 fn send_paste() -> Result<(), String> {
-    let mut enigo = enigo::Enigo::new(&enigo::Settings::default()).map_err(|e| e.to_string())?;
-    use enigo::{Direction, Key, Keyboard};
     #[cfg(target_os = "macos")]
     {
-        enigo
-            .key(Key::Meta, Direction::Press)
-            .map_err(|e| e.to_string())?;
-        enigo
-            .key(Key::Unicode('v'), Direction::Click)
-            .map_err(|e| e.to_string())?;
-        enigo
-            .key(Key::Meta, Direction::Release)
-            .map_err(|e| e.to_string())?;
+        macos_key::post_command(macos_key::ANSI_V, true)?;
+        // A real keyboard holds a key for tens of milliseconds; an app that
+        // debounces transitions arriving in the same instant would see neither.
+        std::thread::sleep(Duration::from_millis(12));
+        macos_key::post_command(macos_key::ANSI_V, false)
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let mut enigo =
+            enigo::Enigo::new(&enigo::Settings::default()).map_err(|e| e.to_string())?;
+        use enigo::{Direction, Key, Keyboard};
         enigo
             .key(Key::Control, Direction::Press)
             .map_err(|e| e.to_string())?;
@@ -1035,9 +1045,84 @@ fn send_paste() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         enigo
             .key(Key::Control, Direction::Release)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
     }
-    Ok(())
+}
+
+/// The macOS keystroke, as one CoreGraphics event pair.
+#[cfg(target_os = "macos")]
+mod macos_key {
+    use std::ffi::c_void;
+
+    /// `kVK_ANSI_V`: a virtual key code, which is what a physical key sends. It
+    /// is layout-independent on purpose — the shortcut is matched on the
+    /// Command flag plus this code, never on the character it produces.
+    pub const ANSI_V: u16 = 0x09;
+
+    /// `kCGHIDEventTap`: the event enters the stream where a real keyboard's
+    /// would, so the focused app sees an ordinary Cmd+V.
+    const HID_EVENT_TAP: u32 = 0;
+    /// `kCGEventFlagMaskCommand`.
+    const MASK_COMMAND: u64 = 1 << 20;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateKeyboardEvent(
+            source: *mut c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *mut c_void;
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(value: *const c_void);
+    }
+
+    /// Post one Command-modified key transition. A null source is the default
+    /// HID system state; the flag set on the event is what the shortcut reads.
+    pub fn post_command(key: u16, down: bool) -> Result<(), String> {
+        // SAFETY: the event is created, flagged, posted and released here and
+        // kept nowhere, through plain CoreGraphics C entry points.
+        unsafe {
+            let event = CGEventCreateKeyboardEvent(std::ptr::null_mut(), key, down);
+            if event.is_null() {
+                return Err("CoreGraphics refused to build the key event".to_string());
+            }
+            CGEventSetFlags(event, MASK_COMMAND);
+            CGEventPost(HID_EVENT_TAP, event);
+            CFRelease(event.cast_const());
+            Ok(())
+        }
+    }
+
+    /// What an event actually carries, for the test that guards this module.
+    /// Posting from a test would type into whatever app has focus, so the test
+    /// reads the event instead: the crash this replaces happened while the
+    /// event was being *built*, before anything was posted.
+    #[cfg(test)]
+    pub fn describe(key: u16, down: bool) -> (i64, u64) {
+        extern "C" {
+            fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
+            fn CGEventGetFlags(event: *mut c_void) -> u64;
+        }
+        /// `kCGKeyboardEventKeycode`.
+        const KEYCODE_FIELD: u32 = 9;
+        // SAFETY: as above, minus the post: the event is released here.
+        unsafe {
+            let event = CGEventCreateKeyboardEvent(std::ptr::null_mut(), key, down);
+            assert!(!event.is_null(), "CoreGraphics built no key event");
+            CGEventSetFlags(event, MASK_COMMAND);
+            let read = (
+                CGEventGetIntegerValueField(event, KEYCODE_FIELD),
+                CGEventGetFlags(event),
+            );
+            CFRelease(event.cast_const());
+            read
+        }
+    }
 }
 
 /// Wait, briefly, for [app] to become the frontmost app.
@@ -1113,5 +1198,27 @@ mod tests {
         assert!(glyph_sample(0.5, 0.72));
         assert!(!glyph_sample(0.05, 0.05));
         assert!(!glyph_sample(0.95, 0.05));
+    }
+
+    /// The paste keystroke is built on the paste worker, which is where the
+    /// previous implementation died: `enigo` resolved the key through the text
+    /// input source, and TSM's main-queue assertion is a SIGTRAP, not a panic
+    /// that `catch_unwind` could carry. Building the event from this thread
+    /// proves the replacement asks nothing that needs the main queue.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_paste_keystroke_builds_off_the_main_thread() {
+        let built = std::thread::spawn(|| {
+            (
+                macos_key::describe(macos_key::ANSI_V, true),
+                macos_key::describe(macos_key::ANSI_V, false),
+            )
+        })
+        .join()
+        .expect("the keystroke thread finished");
+        for (keycode, flags) in [built.0, built.1] {
+            assert_eq!(keycode, i64::from(macos_key::ANSI_V));
+            assert_ne!(flags & (1 << 20), 0, "the Command flag is what Cmd+V is");
+        }
     }
 }
