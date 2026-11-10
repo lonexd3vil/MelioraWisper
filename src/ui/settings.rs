@@ -16,7 +16,7 @@ use gpui::{
 use crate::core::clipboard::{preview as clip_preview, ClipboardHistory};
 use crate::core::history::History;
 use crate::core::hotkey::{self, HotkeyState};
-use crate::core::models::{read_stt_model, write_stt_model, SttModel};
+use crate::core::models::{read_stt_model, state_label, write_stt_model, SttModel};
 use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
 use crate::ui::glyph::Glyphs;
 use crate::ui::icons::Tint;
@@ -70,6 +70,10 @@ pub struct SettingsApp {
     stt_model: String,
     models_loading: bool,
     models_error: Option<String>,
+    /// The dropdown is open, and the state the desktop last reported for the
+    /// chosen engine. Both are shown, never inferred from the label.
+    model_menu: bool,
+    model_state: String,
     dictations: Vec<crate::core::history::HistoryRow>,
     clips: Vec<String>,
     notice: Option<Notice>,
@@ -103,6 +107,8 @@ impl SettingsApp {
             stt_model,
             models_loading: true,
             models_error: None,
+            model_menu: false,
+            model_state: "idle".to_string(),
             notice: None,
             glyphs: Glyphs::new(),
             sink,
@@ -132,6 +138,11 @@ impl SettingsApp {
                 this.models_loading = false;
                 match result {
                     Ok(models) => {
+                        this.model_state = models
+                            .iter()
+                            .find(|model| model.id == this.stt_model)
+                            .map(|model| model.state.clone())
+                            .unwrap_or_else(|| "idle".to_string());
                         this.stt_models = models;
                         this.models_error = None;
                     }
@@ -157,24 +168,148 @@ impl SettingsApp {
             .unwrap_or_else(|| self.stt_model.clone())
     }
 
-    fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        if self.stt_models.is_empty() {
-            self.set_notice(
-                "Download a speech model in Meliora → Models, then reopen Settings.",
-                cx,
-            );
-            return;
-        }
-        let mut ids = vec![String::new()];
-        ids.extend(self.stt_models.iter().map(|model| model.id.clone()));
-        let at = ids.iter().position(|id| *id == self.stt_model).unwrap_or(0);
-        let next = ids[(at + 1) % ids.len()].clone();
+    /// Writes the choice and asks the desktop to load it now.
+    ///
+    /// The state that comes back is the desktop's, not ours: `preparing` while
+    /// its weights are read or fetched, `ready` once it answered, `failed`
+    /// with its own reason. The row shows that sentence, so a first dictation
+    /// is not the thing that discovers a cold engine.
+    fn pick_model(&mut self, index: usize, cx: &mut Context<Self>) {
+        let next = if index == 0 {
+            String::new()
+        } else {
+            match self.stt_models.get(index - 1) {
+                Some(model) => model.id.clone(),
+                None => return,
+            }
+        };
         if let Err(error) = write_stt_model(&self.store, &next) {
             self.set_notice(error, cx);
             return;
         }
-        self.stt_model = next;
-        self.set_notice(format!("Model: {}", self.model_label()), cx);
+        self.stt_model = next.clone();
+        self.model_menu = false;
+        if next.is_empty() {
+            self.model_state = "idle".to_string();
+            self.set_notice("Model: Meliora default", cx);
+            return;
+        }
+        self.model_state = "preparing".to_string();
+        self.set_notice(format!("Model: {} — loading", self.model_label()), cx);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let bridge = crate::core::bridge::Bridge::connect(&crate::core::data_root())?;
+                    let mut state = bridge.load_model(&next)?;
+                    // The load continues in the desktop; ask again until it
+                    // settles rather than reporting the first frame forever.
+                    for _ in 0..20 {
+                        if state == "ready" || state == "failed" {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1_000));
+                        state = bridge.load_model(&next)?;
+                    }
+                    let models = bridge.stt_models().ok();
+                    Ok::<_, crate::core::bridge::BridgeError>((state, models))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match loaded {
+                Ok((state, models)) => {
+                    this.model_state = state.clone();
+                    if let Some(models) = models {
+                        this.stt_models = models;
+                    }
+                    this.set_notice(
+                        format!("Model: {} — {}", this.model_label(), state_label(&state)),
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    this.model_state = "failed".to_string();
+                    this.set_notice(format!("Could not load the model: {}", error.message()), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// One row of the open selector: a name, its state, and which one is
+    /// chosen. `0` is Meliora's own choice, then the catalog's order.
+    fn model_option(
+        &self,
+        id: &'static str,
+        index: usize,
+        label: &str,
+        state: &str,
+        chosen: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(chosen, |el| el.bg(rgba(0xffffff1a)))
+            .hover(|style| style.bg(rgba(0xffffff0e)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(gpui::rgb(INK))
+                    .child(SharedString::from(label.to_string())),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(gpui::rgb(INK_3))
+                    .child(SharedString::from(state.to_string())),
+            )
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                this.pick_model(index, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn model_options(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().gap(px(2.)).py(px(4.));
+        list = list.child(self.model_option(
+            "wisper-model-default",
+            0,
+            "Meliora default",
+            "follows Meliora's Settings",
+            self.stt_model.is_empty(),
+            cx,
+        ));
+        let models = self.stt_models.clone();
+        for (offset, model) in models.iter().enumerate() {
+            let label = model.label.clone();
+            let state = state_label(&model.state);
+            list = list.child(self.model_option(
+                if offset == 0 {
+                    "wisper-model-0"
+                } else if offset == 1 {
+                    "wisper-model-1"
+                } else if offset == 2 {
+                    "wisper-model-2"
+                } else {
+                    "wisper-model-n"
+                },
+                offset + 1,
+                &label,
+                state,
+                self.stt_model == model.id,
+                cx,
+            ));
+        }
+        list.into_any_element()
     }
 
     fn refresh(&mut self) {
@@ -488,7 +623,10 @@ impl SettingsApp {
             .on_click(
                 cx.listener(move |this, _: &gpui::ClickEvent, window, cx| match action {
                     Action::ClearAll => this.clear_all(cx),
-                    Action::CycleModel => this.cycle_model(cx),
+                    Action::ToggleModelMenu => {
+                        this.model_menu = !this.model_menu;
+                        cx.notify();
+                    }
                     Action::Copy(index) => this.copy_row(index, cx),
                     Action::Edit(index) => {
                         window.focus(&this.focus);
@@ -602,8 +740,10 @@ impl SettingsApp {
                 Some(error) if !error.is_empty() => format!("Could not read models: {error}"),
                 _ => "No installed speech model. Download one in Meliora → Models.".to_string(),
             }
+        } else if self.stt_model.is_empty() {
+            "Meliora follows its own Settings".to_string()
         } else {
-            "Only downloaded models are listed; Meliora default follows its Settings".to_string()
+            state_label(&self.model_state).to_string()
         };
         let model_control = if self.models_loading {
             self.chip("Looking…", INK_3)
@@ -612,9 +752,13 @@ impl SettingsApp {
         } else {
             self.button(
                 "wisper-stt-model",
-                &self.model_label(),
+                &format!(
+                    "{} {}",
+                    self.model_label(),
+                    if self.model_menu { "▴" } else { "▾" }
+                ),
                 cx,
-                Action::CycleModel,
+                Action::ToggleModelMenu,
             )
         };
 
@@ -638,6 +782,7 @@ impl SettingsApp {
                 connection,
             ))
             .child(self.row("Speech model", &model_detail, model_control))
+            .children(self.model_menu.then(|| self.model_options(cx)))
             .child(self.row(
                 "Clipboard history",
                 "Last 20 items, cleared together with the dictation history",
@@ -782,7 +927,7 @@ impl SettingsApp {
 #[derive(Clone, Copy)]
 enum Action {
     ClearAll,
-    CycleModel,
+    ToggleModelMenu,
     Copy(usize),
     Show(Tab),
     /// Record a new chord for one slot.

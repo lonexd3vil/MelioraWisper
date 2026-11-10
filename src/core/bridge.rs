@@ -543,6 +543,27 @@ impl Bridge {
             .ok_or_else(|| BridgeError::Malformed("the transcription response has no text".into()))
     }
 
+    /// Start loading a speech engine now: `POST /v1/extensions/models/load`.
+    ///
+    /// The answer is the state at that instant — `preparing` while the weights
+    /// are read or fetched, `ready` once a real call returned, `failed` with
+    /// the engine's sentence. A Settings row shows it instead of waiting for
+    /// the first dictation to discover the engine was cold.
+    pub fn load_model(&self, model: &str) -> Result<String, BridgeError> {
+        let body = json!({ "model": model });
+        let value = self.request(
+            reqwest::Method::POST,
+            "/v1/extensions/models/load",
+            Some(&body),
+            STATUS_TIMEOUT,
+        )?;
+        Ok(value
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle")
+            .to_string())
+    }
+
     /// A partial for the words so far: `POST /v1/extensions/transcribe/live`.
     ///
     /// The body is the whole clip captured to this point; the desktop decodes
@@ -595,10 +616,16 @@ impl Bridge {
                     .get("available")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let state = row
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("idle")
+                    .to_string();
                 Some(crate::core::models::SttModel {
                     id,
                     label,
                     available,
+                    state,
                 })
             })
             .collect())

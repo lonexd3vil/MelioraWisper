@@ -627,11 +627,13 @@ mod tests {
                 id: "parakeet-ultra".into(),
                 label: "Parakeet Ultra".into(),
                 available: true,
+                state: "ready".into(),
             },
             crate::core::models::SttModel {
                 id: "still-downloading".into(),
                 label: "Still downloading".into(),
                 available: false,
+                state: "preparing".into(),
             },
         ];
         // No stored choice: the desktop's own engine answers, and the list

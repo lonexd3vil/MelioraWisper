@@ -16,6 +16,19 @@ pub struct SttModel {
     /// available (still downloading, or absent) cannot answer a live pass
     /// either, so it is the honest gate for asking for partials.
     pub available: bool,
+    /// The desktop's own lifecycle for this engine: `idle`, `preparing`,
+    /// `ready` or `failed`. Shown as it is — the selector never guesses.
+    pub state: String,
+}
+
+/// A sentence for one of the desktop's lifecycle states.
+pub fn state_label(state: &str) -> &'static str {
+    match state {
+        "preparing" => "preparing — the first use loads its weights",
+        "ready" => "ready",
+        "failed" => "failed to load",
+        _ => "not loaded yet",
+    }
 }
 
 /// The stored engine id, or empty for "use Meliora's selected engine".
@@ -73,6 +86,14 @@ mod tests {
             "meliora-wisper-model-{name}-{}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn a_state_reads_as_a_sentence() {
+        assert_eq!(state_label("ready"), "ready");
+        assert!(state_label("preparing").starts_with("preparing"));
+        assert_eq!(state_label("failed"), "failed to load");
+        assert_eq!(state_label("idle"), "not loaded yet");
     }
 
     #[test]
