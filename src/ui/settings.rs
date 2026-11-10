@@ -200,7 +200,11 @@ impl SettingsApp {
                             .child(SharedString::from(detail.to_string())),
                     ),
             )
-            .child(control)
+            // A long status (the whole connection error) used to take the row's
+            // width and squeeze the label/detail column to one character per
+            // line. The control gets a bounded column and the text keeps the
+            // rest; it truncates in the control itself.
+            .child(div().max_w(px(200.)).flex_shrink_0().child(control))
             .into_any_element()
     }
 
@@ -271,7 +275,7 @@ impl SettingsApp {
                     )
                     .child(div().text_size(px(11.)).text_color(gpui::rgb(INK_3)).child(
                         SharedString::from(
-                            "Dictate anywhere — the desktop transcribes and polishes",
+                            "Dictate anywhere — local capture, Meliora transcribes and polishes",
                         ),
                     )),
             )
@@ -373,7 +377,7 @@ impl SettingsApp {
             ))
             .child(self.row(
                 "Desktop",
-                "The Brain, the mic and the gate all live in Meliora",
+                "The Brain and the gate live in Meliora; this Mac keeps the microphone",
                 connection,
             ))
             .child(self.row(

@@ -16,15 +16,10 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::core::bridge::{find_discovery, Bridge, BridgeError, Discovery, Health, PROTOCOL};
-use crate::core::{runtime, EventSink, LevelFrame, MicState, SessionState, UiEvent};
+use crate::core::{runtime, EventSink, LevelFrame, SessionState, UiEvent};
 
 const EXTENSION_ID: &str = "meliora-wisper";
 const EXTENSION_BUILD: &str = "meliora-wisper-0.1.0";
-
-/// How often the desktop's microphone permission is re-read while the socket is
-/// up. Cheap enough to keep running: the answer only changes when the user
-/// grants or revokes it in System Settings.
-const MIC_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub struct ExtensionSession {
     data_root: PathBuf,
@@ -129,69 +124,7 @@ impl ExtensionSession {
         (self.sink)(UiEvent::Session(SessionState::Ready {
             capabilities: health.capabilities.clone(),
         }));
-        let watcher = self.watch_mic(info.clone());
-        let result = self.run_socket(&info).await;
-        watcher.abort();
-        result
-    }
-
-    /// Watches the desktop's microphone permission for as long as the socket is
-    /// up, and asks the desktop to request it once when it is not granted.
-    ///
-    /// Only Meliora Desktop can raise its own microphone prompt, so the check
-    /// and the ask both go through the extension API: `/v1/voice/status`
-    /// answers with the OS state, and `requestMicPermission` makes the desktop
-    /// ask on its own behalf — the dialog names Meliora, never the pill.
-    fn watch_mic(&self, info: Discovery) -> tokio::task::JoinHandle<()> {
-        let sink = self.sink.clone();
-        runtime().spawn(async move {
-            let mut asked = false;
-            let mut last = MicState::Unknown;
-            loop {
-                let discovery = info.clone();
-                let ask = !asked;
-                let state = tokio::task::spawn_blocking(move || Self::read_mic(&discovery, ask))
-                    .await
-                    .ok()
-                    .flatten();
-                asked = true;
-                if let Some(state) = state {
-                    if state != last {
-                        last = state;
-                        (sink)(UiEvent::Mic(state));
-                    }
-                }
-                tokio::time::sleep(MIC_POLL).await;
-            }
-        })
-    }
-
-    /// One read of the desktop's microphone permission. `ask` makes the desktop
-    /// raise its own prompt when the answer is not `granted` yet.
-    fn read_mic(info: &Discovery, ask: bool) -> Option<MicState> {
-        let bridge = Bridge::with_info(info.clone()).ok()?;
-        let mut state = Self::mic_state(bridge.voice_status().ok()?);
-        if ask && state != MicState::Granted {
-            bridge.voice_command("requestMicPermission").ok();
-            if let Ok(status) = bridge.voice_status() {
-                state = Self::mic_state(status);
-            }
-        }
-        Some(state)
-    }
-
-    /// The wire word from `status.micPermission`, in the pill's vocabulary.
-    fn mic_state(status: Value) -> MicState {
-        match status
-            .pointer("/status/micPermission")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-        {
-            "granted" => MicState::Granted,
-            "undetermined" => MicState::Undetermined,
-            "denied" => MicState::Denied,
-            _ => MicState::Unknown,
-        }
+        self.run_socket(&info).await
     }
 
     async fn run_socket(&self, info: &Discovery) -> Result<(), BridgeError> {

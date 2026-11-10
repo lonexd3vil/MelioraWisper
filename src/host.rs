@@ -94,8 +94,10 @@ pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
                     ..
                 } = event
                 {
-                    let x = rect.position.x as i32 + rect.size.width as i32;
-                    let y = rect.position.y as i32 + rect.size.height as i32;
+                    let (x, y) = logical_tray_anchor(
+                        rect.position.x + f64::from(rect.size.width),
+                        rect.position.y + f64::from(rect.size.height),
+                    );
                     events(UiEvent::Shell(ShellEvent::ShowMenu { x, y }));
                 }
             }
@@ -104,6 +106,38 @@ pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
 
     std::mem::forget(tray);
     true
+}
+
+/// Tray events carry physical pixels; GPUI window bounds are logical points.
+/// On a Retina display the raw anchor is doubled, which pushed the menu to the
+/// right edge of the screen. Convert at the OS boundary so the view can keep
+/// placing windows in logical coordinates.
+#[cfg(target_os = "macos")]
+fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    let scale: f64 = unsafe {
+        let screen: *mut AnyObject = msg_send![class!(NSScreen), mainScreen];
+        if screen.is_null() {
+            1.0
+        } else {
+            msg_send![screen, backingScaleFactor]
+        }
+    };
+    let scale = scale.max(1.0);
+    ((x / scale) as i32, (y / scale) as i32)
+}
+
+#[cfg(target_os = "windows")]
+fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    let scale = (unsafe { GetDpiForSystem() } as f64 / 96.0).max(1.0);
+    ((x / scale) as i32, (y / scale) as i32)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
+    (x as i32, y as i32)
 }
 
 /// Undo `cx.hide()` so a summon can actually show the pill again.

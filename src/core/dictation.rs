@@ -80,7 +80,7 @@ impl DictationManager {
         *self.phase.lock().unwrap()
     }
 
-    /// Hotkey pressed: ask the desktop to open the mic.
+    /// Hotkey pressed: open this Mac's microphone and record locally.
     pub fn start(self: &Arc<Self>) {
         let generation = self.next_generation();
         *self.phase.lock().unwrap() = TurnPhase::Listening;
