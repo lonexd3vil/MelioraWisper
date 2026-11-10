@@ -39,7 +39,10 @@ impl LocalRecorder {
     /// only once the stream is actually playing, so a refused permission is a
     /// start error rather than an empty transcript later.
     pub fn start(&self) -> Result<(), String> {
-        let mut active = self.active.lock().unwrap_or_else(|error| error.into_inner());
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if active.is_some() {
             return Err("A recording is already in progress.".into());
         }
@@ -87,10 +90,7 @@ impl LocalRecorder {
     }
 }
 
-fn capture(
-    stop: Receiver<()>,
-    ready: Sender<Result<(), String>>,
-) -> Result<Vec<u8>, String> {
+fn capture(stop: Receiver<()>, ready: Sender<Result<(), String>>) -> Result<Vec<u8>, String> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -150,10 +150,7 @@ fn capture(
                 &config,
                 move |data: &[u16], _| {
                     if let Ok(mut out) = sink.lock() {
-                        out.extend(
-                            data.iter()
-                                .map(|value| (*value as f32 - 32768.0) / 32768.0),
-                        );
+                        out.extend(data.iter().map(|value| (*value as f32 - 32768.0) / 32768.0));
                     }
                 },
                 move |error| {
