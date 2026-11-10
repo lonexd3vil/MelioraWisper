@@ -280,10 +280,24 @@ fn display_level(amplitude: f32, floor_db: f32, ceil_db: f32) -> f32 {
     ((db - floor_db) / (ceil_db - floor_db)).clamp(0.0, 1.0)
 }
 
+/// A capture whose stream is closed but whose samples are still held.
+///
+/// The microphone is released the moment the person stops talking — a device
+/// should not stay open while a double-press window runs down — and the take it
+/// produced stays here, in the same buffer, so a press inside that window can
+/// reopen the stream onto it and continue one dictation rather than two.
+struct Paused {
+    samples: Arc<Mutex<Vec<f32>>>,
+    channels: usize,
+    rate: u32,
+}
+
 /// One capture at a time. `start` fails rather than silently stacking streams.
 #[derive(Default)]
 pub struct LocalRecorder {
     active: Mutex<Option<Active>>,
+    /// The take of a turn that has released the microphone but not finished.
+    paused: Mutex<Option<Paused>>,
     /// Sample offset of the next unfinished chunk boundary. Reset per recording.
     next_chunk_at: Mutex<usize>,
     /// The live meter, folded forward from the active capture's samples.
@@ -324,6 +338,11 @@ impl LocalRecorder {
                     .next_chunk_at
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = 0;
+                // A new turn holds no take from the last one.
+                *self
+                    .paused
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
                 // A new capture starts a new meter: coefficients belong to the
                 // device's sample rate, and a filter holding the last take's
                 // tail would open this one with a flash of old audio.
@@ -354,33 +373,148 @@ impl LocalRecorder {
     }
 
     /// Stops capture and returns a 16 kHz mono 16-bit WAV.
+    ///
+    /// A paused take finishes here too: the stream is already closed, so this
+    /// only reads what it captured.
     pub fn stop(&self) -> Result<Vec<u8>, String> {
         let active = self
             .active
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        let Some(active) = active else {
-            return Err("Nothing was recording — press the key to start a dictation.".into());
-        };
-        let _ = active.stop.send(());
-        match active.join.join() {
-            Ok(Ok(())) => {
-                let samples = active
-                    .samples
+        match active {
+            Some(active) => {
+                let _ = active.stop.send(());
+                match active.join.join() {
+                    Ok(Ok(())) => finalise(&active.samples, active.channels, active.rate),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err("The microphone thread stopped unexpectedly.".into()),
+                }
+            }
+            None => {
+                let paused = self
+                    .paused
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .clone();
-                if samples.len() < (active.rate as usize / 5) * active.channels {
-                    return Err(
-                        "That was shorter than 0.2 s — hold the key while you speak.".into(),
-                    );
+                    .take();
+                match paused {
+                    Some(paused) => finalise(&paused.samples, paused.channels, paused.rate),
+                    None => {
+                        Err("Nothing was recording — press the key to start a dictation.".into())
+                    }
                 }
-                Ok(wav_16k_mono(&samples, active.channels, active.rate))
             }
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err("The microphone thread stopped unexpectedly.".into()),
         }
+    }
+
+    /// Close the microphone and hold the take.
+    ///
+    /// Called the moment a hold-to-talk key comes up, so the device is free
+    /// during the double-press window instead of recording through it. Returns
+    /// whether there was a capture to pause.
+    pub fn pause(&self) -> bool {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        match active {
+            Some(active) => {
+                let _ = active.stop.send(());
+                let _ = active.join.join();
+                *self
+                    .paused
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(Paused {
+                    samples: active.samples,
+                    channels: active.channels,
+                    rate: active.rate,
+                });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Reopen the microphone onto the paused take, appending to its samples.
+    ///
+    /// This is the double press: the same dictation continues, and the words
+    /// already captured are still in its buffer. The device's format is the one
+    /// the take was cut in, not whatever the input device reports now.
+    pub fn resume(&self) -> Result<(), String> {
+        let paused = self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        let Some(paused) = paused else {
+            return Err("There was no paused recording to continue.".into());
+        };
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let shared = Arc::clone(&paused.samples);
+        let join = thread::spawn(move || capture(stop_rx, ready_tx, shared));
+        match ready_rx.recv_timeout(Duration::from_secs(6)) {
+            Ok(Ok(_)) => {
+                *self
+                    .active
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(Active {
+                    stop: stop_tx,
+                    join,
+                    samples: paused.samples,
+                    channels: paused.channels,
+                    rate: paused.rate,
+                });
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                let _ = join.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = stop_tx.send(());
+                let _ = join.join();
+                Err(
+                    "The microphone did not start. Check the OS microphone permission for this app."
+                        .into(),
+                )
+            }
+        }
+    }
+
+    /// Whether a turn has released the microphone but not finished.
+    pub fn is_paused(&self) -> bool {
+        self.paused
+            .lock()
+            .map(|paused| paused.is_some())
+            .unwrap_or(false)
+    }
+
+    /// The paused take as a WAV, without consuming it: what a release can
+    /// transcribe while it waits to see whether the turn is really over.
+    pub fn paused_wav(&self) -> Option<Vec<u8>> {
+        let paused = self.paused.lock().ok()?;
+        let paused = paused.as_ref()?;
+        let samples = paused.samples.lock().ok()?.clone();
+        Some(wav_16k_mono(&samples, paused.channels, paused.rate))
+    }
+
+    /// Give up on the current capture: close the stream and drop the samples.
+    pub fn discard(&self) {
+        if let Some(active) = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            let _ = active.stop.send(());
+            let _ = active.join.join();
+        }
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
     /// The audio captured so far, as a 16 kHz mono WAV of the last [seconds].
@@ -498,6 +632,18 @@ impl LocalRecorder {
             .unwrap_or_else(|error| error.into_inner()) = end;
         Some(wav)
     }
+}
+
+/// A held take as the finished WAV, with the length check every stop makes.
+fn finalise(samples: &Arc<Mutex<Vec<f32>>>, channels: usize, rate: u32) -> Result<Vec<u8>, String> {
+    let samples = samples
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    if samples.len() < (rate as usize / 5) * channels {
+        return Err("That was shorter than 0.2 s — hold the key while you speak.".into());
+    }
+    Ok(wav_16k_mono(&samples, channels, rate))
 }
 
 fn capture(
@@ -659,6 +805,21 @@ mod tests {
         (0..count)
             .map(|step| amplitude * (2.0 * std::f32::consts::PI * hz * step as f32 / rate).sin())
             .collect()
+    }
+
+    #[test]
+    fn pausing_nothing_is_a_no_op_rather_than_a_claim() {
+        // Every one of these is a state the machine reaches on a stray press or
+        // a turn that never opened the microphone, and none may panic or pretend
+        // there is audio: the double-press path asks all of them.
+        let recorder = LocalRecorder::new();
+        assert!(!recorder.pause());
+        assert!(!recorder.is_paused());
+        assert!(recorder.paused_wav().is_none());
+        assert!(recorder.resume().is_err());
+        assert!(recorder.stop().is_err());
+        recorder.discard();
+        assert!(!recorder.is_paused());
     }
 
     #[test]
