@@ -137,8 +137,10 @@ impl DictationManager {
                     return;
                 }
             };
-            let result =
-                Bridge::connect(&this.data_root).and_then(|bridge| bridge.transcribe(&wav));
+            let selected = crate::core::models::read_stt_model(&this.store);
+            let result = Bridge::connect(&this.data_root).and_then(|bridge| {
+                bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
+            });
             match result {
                 Ok(text) => this.on_final(text, this.target()),
                 Err(error) => {

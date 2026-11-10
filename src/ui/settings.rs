@@ -15,6 +15,7 @@ use gpui::{
 
 use crate::core::clipboard::{preview as clip_preview, ClipboardHistory};
 use crate::core::history::History;
+use crate::core::models::{read_stt_model, write_stt_model, SttModel};
 use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
 use crate::ui::glyph::Glyphs;
 use crate::ui::icons::Tint;
@@ -64,6 +65,10 @@ pub struct SettingsApp {
     registered: bool,
     status: String,
     status_bad: bool,
+    stt_models: Vec<SttModel>,
+    stt_model: String,
+    models_loading: bool,
+    models_error: Option<String>,
     dictations: Vec<crate::core::history::HistoryRow>,
     clips: Vec<String>,
     notice: Option<Notice>,
@@ -84,7 +89,8 @@ impl SettingsApp {
         sink: EventSink,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let stt_model = read_stt_model(&store);
+        let mut app = Self {
             focus: cx.focus_handle(),
             tab,
             dictations: History::new(&store).rows,
@@ -95,10 +101,79 @@ impl SettingsApp {
             registered,
             status,
             status_bad,
+            stt_models: Vec::new(),
+            stt_model,
+            models_loading: true,
+            models_error: None,
             notice: None,
             glyphs: Glyphs::new(),
             sink,
+        };
+        app.load_models(cx);
+        app
+    }
+
+    /// Reads the installed STT catalog off the main thread. The window paints
+    /// first with "Looking for models…", then either a picker or the one
+    /// sentence that says where to download one.
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        self.models_loading = true;
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::core::bridge::Bridge::connect(&store)
+                        .and_then(|bridge| bridge.stt_models())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.models_loading = false;
+                match result {
+                    Ok(models) => {
+                        this.stt_models = models;
+                        this.models_error = None;
+                    }
+                    Err(error) => {
+                        this.stt_models.clear();
+                        this.models_error = Some(error.message());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn model_label(&self) -> String {
+        if self.stt_model.is_empty() {
+            return "Meliora default".into();
         }
+        self.stt_models
+            .iter()
+            .find(|model| model.id == self.stt_model)
+            .map(|model| model.label.clone())
+            .unwrap_or_else(|| self.stt_model.clone())
+    }
+
+    fn cycle_model(&mut self, cx: &mut Context<Self>) {
+        if self.stt_models.is_empty() {
+            self.set_notice(
+                "Download a speech model in Meliora → Models, then reopen Settings.",
+                cx,
+            );
+            return;
+        }
+        let mut ids = vec![String::new()];
+        ids.extend(self.stt_models.iter().map(|model| model.id.clone()));
+        let at = ids.iter().position(|id| *id == self.stt_model).unwrap_or(0);
+        let next = ids[(at + 1) % ids.len()].clone();
+        if let Err(error) = write_stt_model(&self.store, &next) {
+            self.set_notice(error, cx);
+            return;
+        }
+        self.stt_model = next;
+        self.set_notice(format!("Model: {}", self.model_label()), cx);
     }
 
     fn refresh(&mut self) {
@@ -241,6 +316,7 @@ impl SettingsApp {
             .on_click(cx.listener(
                 move |this, _: &gpui::ClickEvent, _window, cx| match action {
                     Action::ClearAll => this.clear_all(cx),
+                    Action::CycleModel => this.cycle_model(cx),
                     Action::Copy(index) => this.copy_row(index, cx),
                     Action::Show(tab) => {
                         this.tab = tab;
@@ -357,6 +433,29 @@ impl SettingsApp {
             .child(SharedString::from(self.status.clone()))
             .into_any_element();
 
+        let model_detail = if self.models_loading {
+            "Looking for installed speech models…".to_string()
+        } else if self.stt_models.is_empty() {
+            match self.models_error.as_deref() {
+                Some(error) if !error.is_empty() => format!("Could not read models: {error}"),
+                _ => "No installed speech model. Download one in Meliora → Models.".to_string(),
+            }
+        } else {
+            "Only downloaded models are listed; Meliora default follows its Settings".to_string()
+        };
+        let model_control = if self.models_loading {
+            self.chip("Looking…", INK_3)
+        } else if self.stt_models.is_empty() {
+            self.chip("Download in Meliora", INK_3)
+        } else {
+            self.button(
+                "wisper-stt-model",
+                &self.model_label(),
+                cx,
+                Action::CycleModel,
+            )
+        };
+
         div()
             .flex()
             .flex_col()
@@ -380,6 +479,7 @@ impl SettingsApp {
                 "The Brain and the gate live in Meliora; this Mac keeps the microphone",
                 connection,
             ))
+            .child(self.row("Speech model", &model_detail, model_control))
             .child(self.row(
                 "Clipboard history",
                 "Last 20 items, cleared together with the dictation history",
@@ -524,6 +624,7 @@ impl SettingsApp {
 #[derive(Clone, Copy)]
 enum Action {
     ClearAll,
+    CycleModel,
     Copy(usize),
     Show(Tab),
 }

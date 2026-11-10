@@ -512,11 +512,15 @@ impl Bridge {
     }
 
     /// `POST /v1/extensions/transcribe` with a finished 16 kHz mono WAV.
-    pub fn transcribe(&self, wav: &[u8]) -> Result<String, BridgeError> {
+    pub fn transcribe(&self, wav: &[u8], model: Option<&str>) -> Result<String, BridgeError> {
+        let mut body = json!({ "audio_base64": STANDARD.encode(wav) });
+        if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+            body["model"] = Value::String(model.to_string());
+        }
         let value = self.request(
             reqwest::Method::POST,
             "/v1/extensions/transcribe",
-            Some(&json!({ "audio_base64": STANDARD.encode(wav) })),
+            Some(&body),
             CHAT_TIMEOUT,
         )?;
         value
@@ -524,6 +528,36 @@ impl Bridge {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| BridgeError::Malformed("the transcription response has no text".into()))
+    }
+
+    /// The installed batch STT models from `GET /v1/extensions/models?kind=stt`.
+    pub fn stt_models(&self) -> Result<Vec<crate::core::models::SttModel>, BridgeError> {
+        let value = self.request(
+            reqwest::Method::GET,
+            "/v1/extensions/models?kind=stt",
+            None,
+            STATUS_TIMEOUT,
+        )?;
+        let rows = value
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_str)?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let label = row
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string();
+                Some(crate::core::models::SttModel { id, label })
+            })
+            .collect())
     }
 
     /// One non-streaming polish call: `target: brain`, no streaming, one id.

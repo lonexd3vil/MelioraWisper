@@ -12,6 +12,7 @@ pub mod dictionary;
 pub mod history;
 pub mod hotkey;
 pub mod inserter;
+pub mod models;
 pub mod polish;
 pub mod recorder;
 pub mod session;
