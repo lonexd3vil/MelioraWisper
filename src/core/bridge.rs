@@ -151,6 +151,25 @@ fn encode_query(value: &str) -> String {
     out
 }
 
+/// The two gate states a client cannot work around, in the desktop's own words.
+///
+/// A signed-out desktop and a free account both mean "no extensions", and both
+/// are answers rather than faults: the sentence names the state and the action,
+/// and it is identical in every extension so one gate never reads as four
+/// different breakages. `reason` is the desktop's code; anything else keeps the
+/// caller's own wording.
+pub fn gate_refusal(code: &str) -> Option<&'static str> {
+    match code.trim() {
+        "sign_in_required" => Some(
+            "Meliora Desktop is open but signed out, so extensions will not run. Sign in to a Meliora account in Meliora Desktop, then try again.",
+        ),
+        "entitlement_required" => Some(
+            "Meliora Desktop is open with an account whose plan does not include extensions, so extensions will not run. Upgrade in Meliora Desktop, then try again.",
+        ),
+        _ => None,
+    }
+}
+
 fn refusal_code(status: u16, server_code: &str) -> String {
     let server_code = server_code.trim();
     if matches!(
@@ -265,6 +284,13 @@ impl Health {
     }
 
     pub fn refusal_detail(&self) -> String {
+        // Signed out and plan-less are refusals, not faults: the desktop's
+        // shared sentence is shown as written, because "dictation is closed:
+        // this plan does not include extensions" describes a broken feature
+        // instead of an account decision.
+        if let Some(sentence) = gate_refusal(&self.reason) {
+            return sentence.to_string();
+        }
         let error = self.error.trim();
         if !error.is_empty() {
             return format!("Meliora Desktop is open but dictation is closed: {error}");
@@ -519,7 +545,14 @@ impl Bridge {
             if message.is_empty() {
                 message = "Meliora Desktop could not answer that request. Try again.".to_string();
             }
-            if status.as_u16() == 401 {
+            // The code wins over the status: a 401 that says
+            // `sign_in_required` is the account, not a token this build has to
+            // re-negotiate, and telling the person to reopen the app would
+            // leave them reopening it. Only the remaining 401s are the stale
+            // token the sentence was written for.
+            if let Some(sentence) = gate_refusal(&code) {
+                message = sentence.to_string();
+            } else if status.as_u16() == 401 {
                 eprintln!(
                     "meliora-wisper: the token in {} was rejected",
                     self.info.lockfile()
@@ -787,6 +820,31 @@ mod tests {
         );
         assert_eq!(refusal_code(401, ""), "sign_in_required");
         assert_eq!(refusal_code(403, ""), "build_not_entitled");
+    }
+
+    #[test]
+    fn the_two_account_states_are_refusals_not_broken_dictation() {
+        // Signed out and a plan without extensions are the same gate for a
+        // client: both refuse, and both are named in the desktop's own words
+        // so search, dictation and the pet say one thing about one state.
+        assert_eq!(gate_refusal(" sign_in_required "), Some("Meliora Desktop is open but signed out, so extensions will not run. Sign in to a Meliora account in Meliora Desktop, then try again."));
+        assert_eq!(gate_refusal("entitlement_required"), Some("Meliora Desktop is open with an account whose plan does not include extensions, so extensions will not run. Upgrade in Meliora Desktop, then try again."));
+        assert_eq!(gate_refusal("build_not_entitled"), None);
+
+        let health: Health = serde_json::from_str(
+            r#"{"ok":true,"app":"melioradesktop","protocol":2,"lockfile":"",
+                "capabilities":[],"entitled":false,
+                "reason":"entitlement_required",
+                "error":"This account’s plan does not include extensions."}"#,
+        )
+        .unwrap();
+        // The wrapper ("dictation is closed: …") turned a plan into an
+        // apparent breakage; the shared sentence replaces the desktop's older
+        // body text as well.
+        assert_eq!(
+            health.refusal_detail(),
+            gate_refusal("entitlement_required").unwrap()
+        );
     }
 
     #[test]
