@@ -85,13 +85,6 @@ impl LocalRecorder {
             Err(_) => Err("The microphone thread stopped unexpectedly.".into()),
         }
     }
-
-    pub fn is_recording(&self) -> bool {
-        self.active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .is_some()
-    }
 }
 
 fn capture(
