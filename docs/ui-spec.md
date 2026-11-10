@@ -65,7 +65,7 @@ field beside the pill lands in that field instead of on the pill.
 |---|---|---|
 | Rest | 64 × 18 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
 | Hover | 100 × 32 | the same mic plus clock and sliders, which unfurl out of it |
-| Recording | 168 × 38 | state dot, nine mint level bars, spacer, ✓ and ✕ |
+| Recording | 208 × 40 | state dot, a scrolling tape of the last second, spacer, ✓ and ✕ |
 | Notice | 232 × 52 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
 Hover is the pointer's own position over the card, read every 50ms. GPUI reports hover only while the window is key, and this non-activating
@@ -79,26 +79,36 @@ thing:
 - **sliders** — open Settings on the General tab. (Sliders, not a gear: a
   toothed ring collapses into a sunburst at 15pt.)
 
-The waveform is nine bars sampled from a five-band spectrum of this Mac's own
-microphone. While a turn is live the app meters the samples it is already
+The waveform is a tape: one column for every 55 ms of the last 1.3 s, the newest
+reading arriving at the right edge and the oldest sliding out of the left. It is
+fed by this Mac's own microphone. While a turn is live the app meters the samples it is already
 capturing — an RMS with a 12 ms attack and a 180 ms release, plus five
 log-spaced bands from a filter bank — because a desktop that is not running its
 own voice session pushes flat levels, and a waveform has to answer the person
 speaking into it. Levels are mapped in decibels so the first quiet word is
 visible, and the bands are drawn relative to the frame's loudest one so a loud
-voice keeps its shape instead of pinning every bar to full. Outside a turn the
-desktop's `voiceLevel` frames drive the same bars.
+voice keeps its shape instead of pinning every column to full. Outside a turn the
+desktop's `voiceLevel` frames drive the same tape.
 
-Each bar is mirrored about the row's middle line, filled with a mint gradient
-that is brightest at its top and dims with the level, and carries a peak cap
-above and below it: the cap lifts with the bar, holds for 0.45 s and then falls
-slowly, so a quick passage leaves a readable trace and one loud syllable does
-not mark the row for the rest of the turn. With nothing to show — the mic still
-opening, or a silence — the bars ease to a resting arc, so the pill reads as a
-waveform instead of a row of dots. The dot left of the bars is mint
-while the microphone reports speech or while the turn is hands-free, grey
-otherwise. While polishing the bars settle into a slow pulse: the mic is
-closed and the pill says so.
+A column's height is its slice's loudness rounded over its neighbours — 0.25,
+0.5, 0.25 — because one column is 55 ms and a consonant lands in a single one:
+drawn straight the row is a comb of spikes, rounded it is a shape. Its colour is
+where that slice sat in the spectrum, deep teal for the low bands and near-white
+mint for the bright ones. Each column is mirrored about the row's middle line and
+filled with a vertical gradient, and above and below it sits the contour mark of
+the loudest of its slice and the columns beside it: a peak leaves a line floating
+over the bars as they fall away from it, and the line travels with the sound
+instead of holding a bar in place. The row is dim at its oldest end and
+brightest at the live edge, so it reads as flowing in, and it is slid left by the
+fraction of a slice already spent, so a reading arrives continuously instead of
+every 55 ms.
+
+With nothing to show — the mic still opening, or a silence longer than any comma
+— the tape settles into a resting arc that breathes slowly, over 250 ms rather
+than in one frame. While polishing a light runs through that arc from one end to
+the other: the mic is closed then, and the arc is the only truthful motion the
+pill has. The dot left of the row is mint while the microphone reports speech or
+while the turn is hands-free, grey otherwise.
 
 ## 4. Gestures
 
@@ -171,10 +181,13 @@ for a paste that just landed.
   an `overflow_hidden` row, and because the row stays centred the mic does not
   move while they come out.
 - Selection and press are instant; only shape changes animate.
-- The waveform moves on its own per-frame loop while a turn is live: the meter
-  hands over readings and the bars are eased toward them, quick up and slow
-  down, rather than copied, so a syllable lands and a pause decays. That is the
-  only continuous animation in the app.
+- The waveform moves on its own per-frame loop while a turn is live. Two clocks
+  run: the tape takes a reading every 55 ms and keeps it, and the live edge is
+  eased toward the meter every frame so a 60 Hz sample does not flicker a
+  three-point bar. The row is slid by the fraction of a slice spent, so motion
+  is continuous and a slice of travel is exactly one column — the reset to zero
+  lands where the tape already is. That is the only continuous animation in the
+  app.
 - Notices clear themselves after 2.5s.
 
 ## 7. Data boundary
