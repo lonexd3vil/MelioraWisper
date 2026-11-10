@@ -16,7 +16,7 @@ use gpui::{
 use crate::core::clipboard::{preview as clip_preview, ClipboardHistory};
 use crate::core::history::History;
 use crate::core::hotkey::{self, HotkeyState};
-use crate::core::models::{read_stt_model, state_label, write_stt_model, SttModel};
+use crate::core::models::{read_stt_model, state_sentence, write_stt_model, SttModel};
 use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
 use crate::ui::glyph::Glyphs;
 use crate::ui::icons::Tint;
@@ -70,10 +70,14 @@ pub struct SettingsApp {
     stt_model: String,
     models_loading: bool,
     models_error: Option<String>,
-    /// The dropdown is open, and the state the desktop last reported for the
-    /// chosen engine. Both are shown, never inferred from the label.
+    /// The dropdown is open, and the lifecycle the desktop last reported for
+    /// the chosen engine. Both are shown, never inferred from the label.
     model_menu: bool,
     model_state: String,
+    /// The desktop's fraction and sentence for the chosen engine. `-1` is
+    /// "no fraction", which is what a CoreML compile honestly reports.
+    model_progress: f64,
+    model_detail: String,
     dictations: Vec<crate::core::history::HistoryRow>,
     clips: Vec<String>,
     notice: Option<Notice>,
@@ -109,6 +113,8 @@ impl SettingsApp {
             models_error: None,
             model_menu: false,
             model_state: "idle".to_string(),
+            model_progress: -1.0,
+            model_detail: String::new(),
             notice: None,
             glyphs: Glyphs::new(),
             sink,
@@ -138,11 +144,13 @@ impl SettingsApp {
                 this.models_loading = false;
                 match result {
                     Ok(models) => {
-                        this.model_state = models
-                            .iter()
-                            .find(|model| model.id == this.stt_model)
+                        let chosen = models.iter().find(|model| model.id == this.stt_model);
+                        this.model_state = chosen
                             .map(|model| model.state.clone())
                             .unwrap_or_else(|| "idle".to_string());
+                        this.model_progress = chosen.map(|model| model.progress).unwrap_or(-1.0);
+                        this.model_detail =
+                            chosen.map(|model| model.detail.clone()).unwrap_or_default();
                         this.stt_models = models;
                         this.models_error = None;
                     }
@@ -171,10 +179,12 @@ impl SettingsApp {
     /// Writes the choice and asks the desktop to load it now.
     ///
     /// The state that comes back is the desktop's, not ours: `preparing` while
-    /// its weights are read or fetched, `ready` once it answered, `failed`
-    /// with its own reason. The row shows that sentence, so a first dictation
-    /// is not the thing that discovers a cold engine.
+    /// its weights download or compile, `ready` once the engine is resident,
+    /// `failed` with its own reason. The load answers immediately and the rest
+    /// is watched through `/state`, so a first dictation is not the thing that
+    /// discovers a cold engine and neither request has to outlive a download.
     fn pick_model(&mut self, index: usize, cx: &mut Context<Self>) {
+        let previous = self.stt_model.clone();
         let next = if index == 0 {
             String::new()
         } else {
@@ -191,45 +201,154 @@ impl SettingsApp {
         self.model_menu = false;
         if next.is_empty() {
             self.model_state = "idle".to_string();
-            self.set_notice("Model: Meliora default", cx);
+            self.model_progress = -1.0;
+            self.model_detail.clear();
+            // The override is gone, so nothing will ask for the old engine
+            // again. Release it rather than leaving a model resident that no
+            // setting names, and say which one was let go.
+            if previous.is_empty() {
+                self.set_notice("Model: Meliora default", cx);
+            } else {
+                self.set_notice(format!("Model: Meliora default — releasing {previous}"), cx);
+                cx.spawn(async move |this, cx| {
+                    let released = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let bridge =
+                                crate::core::bridge::Bridge::connect(&crate::core::data_root())?;
+                            bridge.unload_model(&previous)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| match released {
+                        Ok(state) => this.set_notice(
+                            format!(
+                                "Model: Meliora default — previous engine {}",
+                                if state.settled() {
+                                    "released"
+                                } else {
+                                    "still preparing"
+                                }
+                            ),
+                            cx,
+                        ),
+                        Err(error) => this.set_notice(
+                            format!(
+                                "Model: Meliora default — the previous engine could not be \
+                                 released: {}",
+                                error.message()
+                            ),
+                            cx,
+                        ),
+                    });
+                })
+                .detach();
+            }
             return;
         }
         self.model_state = "preparing".to_string();
-        self.set_notice(format!("Model: {} — loading", self.model_label()), cx);
+        self.model_progress = -1.0;
+        self.model_detail.clear();
+        self.set_notice(format!("Model: {} — preparing", self.model_label()), cx);
         cx.spawn(async move |this, cx| {
-            let loaded = cx
+            // The first request starts the work and comes back at once. If it
+            // fails before the work exists (the desktop is closed, the engine
+            // is unknown) there is nothing to poll, and the sentence belongs
+            // on screen.
+            let started = cx
                 .background_executor()
-                .spawn(async move {
-                    let bridge = crate::core::bridge::Bridge::connect(&crate::core::data_root())?;
-                    let mut state = bridge.load_model(&next)?;
-                    // The load continues in the desktop; ask again until it
-                    // settles rather than reporting the first frame forever.
-                    for _ in 0..20 {
-                        if state == "ready" || state == "failed" {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(1_000));
-                        state = bridge.load_model(&next)?;
+                .spawn({
+                    let next = next.clone();
+                    async move {
+                        let bridge =
+                            crate::core::bridge::Bridge::connect(&crate::core::data_root())?;
+                        bridge.load_model(&next)
                     }
-                    let models = bridge.stt_models().ok();
-                    Ok::<_, crate::core::bridge::BridgeError>((state, models))
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| match loaded {
-                Ok((state, models)) => {
-                    this.model_state = state.clone();
-                    if let Some(models) = models {
-                        this.stt_models = models;
-                    }
-                    this.set_notice(
-                        format!("Model: {} — {}", this.model_label(), state_label(&state)),
-                        cx,
-                    );
-                }
+            let mut state = match started {
+                Ok(state) => state,
                 Err(error) => {
-                    this.model_state = "failed".to_string();
-                    this.set_notice(format!("Could not load the model: {}", error.message()), cx);
+                    let _ = this.update(cx, |this, cx| {
+                        this.model_state = "failed".to_string();
+                        this.model_detail = error.message();
+                        this.set_notice(
+                            format!("Could not load the model: {}", error.message()),
+                            cx,
+                        );
+                    });
+                    return;
                 }
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(30 * 60);
+            while !state.settled() && std::time::Instant::now() < deadline {
+                let shown = state.clone();
+                let alive = this.update(cx, |this, cx| {
+                    this.model_state = shown.state.clone();
+                    this.model_progress = shown.progress;
+                    this.model_detail = shown.detail.clone();
+                    // The open selector's row reads the catalog, so keep the
+                    // matching entry current while this window is the one
+                    // watching the load.
+                    if let Some(model) = this.stt_models.iter_mut().find(|model| model.id == next) {
+                        model.state = shown.state.clone();
+                        model.progress = shown.progress;
+                        model.detail = shown.detail.clone();
+                        model.available = shown.state != "failed";
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(750))
+                    .await;
+                let polled = cx
+                    .background_executor()
+                    .spawn({
+                        let next = next.clone();
+                        async move {
+                            let bridge =
+                                crate::core::bridge::Bridge::connect(&crate::core::data_root())?;
+                            bridge.model_state(&next)
+                        }
+                    })
+                    .await;
+                match polled {
+                    Ok(next_state) => state = next_state,
+                    Err(error) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.model_state = "failed".to_string();
+                            this.model_detail = error.message();
+                            this.set_notice(
+                                format!("Lost track of the model load: {}", error.message()),
+                                cx,
+                            );
+                        });
+                        return;
+                    }
+                }
+            }
+            // The catalog now carries the settled lifecycle, so refresh it
+            // rather than leaving the row at the last frame this loop saw.
+            let models = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::core::bridge::Bridge::connect(&crate::core::data_root())
+                        .and_then(|bridge| bridge.stt_models())
+                })
+                .await
+                .ok();
+            let shown = state.clone();
+            let _ = this.update(cx, |this, cx| {
+                this.model_state = shown.state.clone();
+                this.model_progress = shown.progress;
+                this.model_detail = shown.detail.clone();
+                if let Some(models) = models {
+                    this.stt_models = models;
+                }
+                let sentence = shown.sentence();
+                this.set_notice(format!("Model: {} — {}", this.model_label(), sentence), cx);
             });
         })
         .detach();
@@ -291,7 +410,7 @@ impl SettingsApp {
         let models = self.stt_models.clone();
         for (offset, model) in models.iter().enumerate() {
             let label = model.label.clone();
-            let state = state_label(&model.state);
+            let state = model.sentence();
             list = list.child(self.model_option(
                 if offset == 0 {
                     "wisper-model-0"
@@ -304,7 +423,7 @@ impl SettingsApp {
                 },
                 offset + 1,
                 &label,
-                state,
+                &state,
                 self.stt_model == model.id,
                 cx,
             ));
@@ -749,7 +868,7 @@ impl SettingsApp {
         } else if self.stt_model.is_empty() {
             "Meliora follows its own Settings".to_string()
         } else {
-            state_label(&self.model_state).to_string()
+            state_sentence(&self.model_state, self.model_progress, &self.model_detail)
         };
         let model_control = if self.models_loading {
             self.chip("Looking…", INK_3)

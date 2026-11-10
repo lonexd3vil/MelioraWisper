@@ -133,6 +133,24 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
+/// Percent-encodes one query value.
+///
+/// Engine ids are simple today (`parakeet-ultra`), and the encoding is still
+/// here because a model id is data from the desktop, not a constant this
+/// binary owns: an id with `&` or a space must not become a different request.
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 fn refusal_code(status: u16, server_code: &str) -> String {
     let server_code = server_code.trim();
     if matches!(
@@ -546,10 +564,11 @@ impl Bridge {
     /// Start loading a speech engine now: `POST /v1/extensions/models/load`.
     ///
     /// The answer is the state at that instant — `preparing` while the weights
-    /// are read or fetched, `ready` once a real call returned, `failed` with
-    /// the engine's sentence. A Settings row shows it instead of waiting for
-    /// the first dictation to discover the engine was cold.
-    pub fn load_model(&self, model: &str) -> Result<String, BridgeError> {
+    /// download or compile, `ready` once the manager is resident, `failed` with
+    /// the engine's sentence. The desktop answers before the load finishes on
+    /// purpose; [`Bridge::model_state`] is how a caller watches the rest without
+    /// holding one request open for a multi-gigabyte download.
+    pub fn load_model(&self, model: &str) -> Result<crate::core::models::ModelState, BridgeError> {
         let body = json!({ "model": model });
         let value = self.request(
             reqwest::Method::POST,
@@ -557,11 +576,38 @@ impl Bridge {
             Some(&body),
             STATUS_TIMEOUT,
         )?;
-        Ok(value
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("idle")
-            .to_string())
+        Ok(crate::core::models::ModelState::from_value(&value))
+    }
+
+    /// The current lifecycle without changing it:
+    /// `GET /v1/extensions/models/state?model=…`.
+    ///
+    /// A read, not a load: polling this while `preparing` lets the row show
+    /// the desktop's real fraction and sentence, and it never restarts work
+    /// that is already running.
+    pub fn model_state(&self, model: &str) -> Result<crate::core::models::ModelState, BridgeError> {
+        let path = format!("/v1/extensions/models/state?model={}", encode_query(model));
+        let value = self.request(reqwest::Method::GET, &path, None, STATUS_TIMEOUT)?;
+        Ok(crate::core::models::ModelState::from_value(&value))
+    }
+
+    /// Release a speech engine from the desktop's memory:
+    /// `POST /v1/extensions/models/unload`.
+    ///
+    /// Files stay on disk. Chosen when "Meliora default" is picked, so the
+    /// override does not leave a model resident that nothing will name again.
+    pub fn unload_model(
+        &self,
+        model: &str,
+    ) -> Result<crate::core::models::ModelState, BridgeError> {
+        let body = json!({ "model": model });
+        let value = self.request(
+            reqwest::Method::POST,
+            "/v1/extensions/models/unload",
+            Some(&body),
+            STATUS_TIMEOUT,
+        )?;
+        Ok(crate::core::models::ModelState::from_value(&value))
     }
 
     /// A partial for the words so far: `POST /v1/extensions/transcribe/live`.
@@ -621,11 +667,20 @@ impl Bridge {
                     .and_then(Value::as_str)
                     .unwrap_or("idle")
                     .to_string();
+                let progress = row.get("progress").and_then(Value::as_f64).unwrap_or(-1.0);
+                let detail = row
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 Some(crate::core::models::SttModel {
                     id,
                     label,
                     available,
                     state,
+                    progress,
+                    detail,
                 })
             })
             .collect())

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SttModel {
     pub id: String,
     pub label: String,
@@ -19,15 +19,106 @@ pub struct SttModel {
     /// The desktop's own lifecycle for this engine: `idle`, `preparing`,
     /// `ready` or `failed`. Shown as it is — the selector never guesses.
     pub state: String,
+    /// 0..1 while the desktop can report a fraction, negative when it cannot:
+    /// compiling a CoreML package has no percentage, and showing the last
+    /// download frame through it would be a full bar that does nothing.
+    pub progress: f64,
+    /// The engine's own sentence for what it is doing or why it failed.
+    pub detail: String,
+}
+
+impl SttModel {
+    /// One line for the selector row. The state is never invented: `idle`
+    /// reads "not loaded yet", and a failure carries the desktop's reason.
+    pub fn sentence(&self) -> String {
+        state_sentence(&self.state, self.progress, &self.detail)
+    }
+}
+
+/// One lifecycle answer from `GET /v1/extensions/models/state`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelState {
+    pub state: String,
+    pub progress: f64,
+    pub detail: String,
+    pub loaded: bool,
+}
+
+impl ModelState {
+    pub fn from_value(value: &Value) -> Self {
+        Self {
+            state: value
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("idle")
+                .to_string(),
+            progress: value
+                .get("progress")
+                .and_then(Value::as_f64)
+                .unwrap_or(-1.0),
+            detail: value
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            loaded: value
+                .get("loaded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+
+    /// Whether polling can stop: nothing else will change without a request.
+    pub fn settled(&self) -> bool {
+        matches!(self.state.as_str(), "ready" | "failed" | "idle")
+    }
+
+    pub fn sentence(&self) -> String {
+        state_sentence(&self.state, self.progress, &self.detail)
+    }
 }
 
 /// A sentence for one of the desktop's lifecycle states.
+///
+/// The picker draws the richer [`state_sentence`]; this short form is the
+/// vocabulary both of them share, and the test pins it.
+#[cfg(test)]
 pub fn state_label(state: &str) -> &'static str {
     match state {
         "preparing" => "preparing — the first use loads its weights",
         "ready" => "ready",
         "failed" => "failed to load",
         _ => "not loaded yet",
+    }
+}
+
+/// The full sentence, with the engine's own detail and fraction when it gave
+/// them. Kept short enough for a picker row; the long explanation lives in the
+/// notice the row writes when the state settles.
+pub fn state_sentence(state: &str, progress: f64, detail: &str) -> String {
+    match state {
+        "preparing" => {
+            let what = if detail.is_empty() {
+                "preparing — the first use loads its weights".to_string()
+            } else {
+                format!("preparing — {detail}")
+            };
+            if progress >= 0.0 {
+                format!("{} ({}%)", what, (progress * 100.0).round() as i64)
+            } else {
+                what
+            }
+        }
+        "ready" => "ready".to_string(),
+        "failed" => {
+            if detail.is_empty() {
+                "failed to load".to_string()
+            } else {
+                format!("failed — {detail}")
+            }
+        }
+        _ => "not loaded yet".to_string(),
     }
 }
 
@@ -94,6 +185,47 @@ mod tests {
         assert!(state_label("preparing").starts_with("preparing"));
         assert_eq!(state_label("failed"), "failed to load");
         assert_eq!(state_label("idle"), "not loaded yet");
+    }
+
+    #[test]
+    fn a_prepare_with_progress_says_how_far() {
+        assert_eq!(
+            state_sentence("preparing", 0.42, "downloading the weights"),
+            "preparing — downloading the weights (42%)"
+        );
+        assert_eq!(
+            state_sentence("preparing", -1.0, ""),
+            "preparing — the first use loads its weights"
+        );
+    }
+
+    #[test]
+    fn a_failure_keeps_the_desktop_sentence() {
+        assert_eq!(
+            state_sentence("failed", 0.0, "the weights are not whole on disk"),
+            "failed — the weights are not whole on disk"
+        );
+        assert_eq!(state_sentence("failed", 0.0, ""), "failed to load");
+    }
+
+    #[test]
+    fn a_state_answer_is_read_without_guessing() {
+        let value: Value = serde_json::from_str(
+            r#"{"state":"preparing","progress":0.5,"loaded":false,"detail":"compiling"}"#,
+        )
+        .unwrap();
+        let state = ModelState::from_value(&value);
+        assert_eq!(state.state, "preparing");
+        assert_eq!(state.progress, 0.5);
+        assert_eq!(state.detail, "compiling");
+        assert!(!state.loaded);
+        assert!(!state.settled());
+
+        let missing: Value = serde_json::from_str("{}").unwrap();
+        let idle = ModelState::from_value(&missing);
+        assert_eq!(idle.state, "idle");
+        assert_eq!(idle.progress, -1.0);
+        assert!(idle.settled());
     }
 
     #[test]

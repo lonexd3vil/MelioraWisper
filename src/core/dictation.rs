@@ -628,12 +628,16 @@ mod tests {
                 label: "Parakeet Ultra".into(),
                 available: true,
                 state: "ready".into(),
+                progress: 1.0,
+                detail: String::new(),
             },
             crate::core::models::SttModel {
                 id: "still-downloading".into(),
                 label: "Still downloading".into(),
                 available: false,
                 state: "preparing".into(),
+                progress: 0.4,
+                detail: "downloading the weights".into(),
             },
         ];
         // No stored choice: the desktop's own engine answers, and the list
