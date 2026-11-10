@@ -493,11 +493,14 @@ impl LocalRecorder {
 
     /// The paused take as a WAV, without consuming it: what a release can
     /// transcribe while it waits to see whether the turn is really over.
+    ///
+    /// A take too short to be speech is not offered here, so the early path
+    /// stays silent about it and the stop that follows reports the length — one
+    /// honest sentence about a tap, not a transcription of a tenth of a second.
     pub fn paused_wav(&self) -> Option<Vec<u8>> {
         let paused = self.paused.lock().ok()?;
         let paused = paused.as_ref()?;
-        let samples = paused.samples.lock().ok()?.clone();
-        Some(wav_16k_mono(&samples, paused.channels, paused.rate))
+        finalise(&paused.samples, paused.channels, paused.rate).ok()
     }
 
     /// Give up on the current capture: close the stream and drop the samples.
