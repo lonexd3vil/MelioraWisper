@@ -9,19 +9,28 @@ painted card have to agree. They live in `src/ui/mod.rs` (`REST`, `HOVER`,
 | | Pill | Settings |
 |---|---|---|
 | Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
-| Card | 84 × 26 rest · 100 × 32 hover · 168 × 38 recording · 232 × 52 notice | 560 × 620, radius 18 |
-| Placement | bottom centre, 128pt above the display's bottom edge | centred on the primary display |
+| Card | 64 × 18 rest · 100 × 32 hover · 168 × 38 recording · 232 × 52 notice | 560 × 620, radius 18 |
+| Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
 | Kind | `PopUp` — a floating panel above normal windows | `Normal`, no titlebar, movable |
 
 The pill never grows into a panel. Settings and History are a second window
 (`src/ui/settings.rs`) that closes on its own; the pill is unchanged while it
 is open.
 
-The 128pt clearance is not decoration. A card sitting on the display's bottom
-edge is drawn **behind the Dock**: the Dock's window owns a higher level, so
-the first build that placed the pill at the very bottom was invisible in a
-screenshot while its window reported `alpha = 1`. The pill is a `PopUp`
-window (floating level) so it also stays above the focused app's window.
+The placement is measured, not assumed. `host::dock_inset()` asks the system how
+much of the display's bottom edge the Dock covers — `NSScreen.visibleFrame`'s
+`origin.y` on macOS, the gap between the work area and the screen on Windows —
+and `ui::pill_top()` puts the frame 10pt above that. A fixed clearance is wrong
+on every Dock but the tallest: the old 128pt guess cleared a magnified Dock and
+left the pill floating halfway up the desktop. The gap is not zero because a
+card on the Dock's top edge would be drawn **behind the Dock**, which owns a
+higher window level — the first build that placed the pill at the very bottom
+was invisible in a screenshot while its window reported `alpha = 1`. The pill
+is a `PopUp` window (floating level) so it also stays above the focused app's
+window. A host that cannot answer uses `DOCK_FALLBACK` (96pt): erring high
+leaves the pill visible, while a guess that is too low hides it behind the Dock.
+The measurement is taken when the window opens; moving the Dock while Wisper
+runs leaves the pill where it was until the next launch.
 
 The card grows and shrinks inside that fixed frame, bottom-centred, so no native
 edge moves on hover and the notch cannot drift or jitter. Nothing resizes the
@@ -54,7 +63,7 @@ field beside the pill lands in that field instead of on the pill.
 
 | State | Size | Contents |
 |---|---|---|
-| Rest | 84 × 26 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
+| Rest | 64 × 18 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
 | Hover | 100 × 32 | the same mic plus clock and sliders, which unfurl out of it |
 | Recording | 168 × 38 | state dot, nine mint level bars, spacer, ✓ and ✕ |
 | Notice | 232 × 52 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
