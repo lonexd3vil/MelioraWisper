@@ -389,9 +389,13 @@ pub fn find_discovery(data_root: &Path) -> Result<Discovery, BridgeError> {
             if !health.is_entitled() {
                 detail = health.refusal_detail();
             } else {
-                detail.push_str(
-                    " Meliora Desktop is running but has not finished starting up. Wait a moment and try again.",
-                );
+                // A desktop that answers but whose file this app never found is
+                // not "starting up": naming the missing file is the only
+                // sentence the caller can act on.
+                detail.push_str(&format!(
+                    " Meliora Desktop is answering on port {port}, but {DISCOVERY_FILE} was not found under {}. Restart Meliora Desktop, then try again.",
+                    data_root.display()
+                ));
             }
             break;
         }
