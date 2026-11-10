@@ -959,11 +959,27 @@ impl Render for WisperApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
-                let updated = this.update_in(cx, |this, window, cx| {
+                let crossed = this.update_in(cx, |this, window, cx| {
                     // A pill that follows the eyes: when the pointer moves to
                     // another display the notch goes with it, before hover is
-                    // measured against the old frame.
-                    if !crate::host::on_pointer_display(window) {
+                    // measured against the old frame. A display crossing is also
+                    // a backing-scale crossing: GPUI caches the display's scale
+                    // factor and re-reads it only from a platform resize or move
+                    // callback, and the move callback lands before the window
+                    // server has finished the crossing, so it records the scale
+                    // of the display being left. Without the resync a pill moved
+                    // from a 2x display to a 1x one keeps painting at 2x — the
+                    // halved, and then unusable, card. The repair asks the
+                    // content view to rebuild its drawable from the screen the
+                    // window really is on, and a one-point resize and back goes
+                    // through GPUI's own resize path to make it do so.
+                    let stale = crate::host::watch_scale(window);
+                    let same_display = crate::host::on_pointer_display(window);
+                    let crossing = !same_display || stale;
+                    if crossing {
+                        if !same_display {
+                            crate::host::begin_cross(window);
+                        }
                         crate::host::place_at_pointer(
                             window,
                             WINDOW_W,
@@ -978,9 +994,35 @@ impl Render for WisperApp {
                         crate::host::set_click_through(window, !inside);
                     }
                     this.hover(inside, cx);
+                    crossing
                 });
-                if updated.is_err() {
+                if crossed.is_err() {
                     break;
+                }
+                let crossing = crossed.unwrap_or(false);
+                if crossing {
+                    // The crossing can repaint at the old display's scale before
+                    // the resync lands; hold the pill transparent until the
+                    // cached scale agrees with the display it moved to — or just
+                    // reveal it again, because an invisible pill is worse than a
+                    // brief doubled frame.
+                    for _ in 0..25 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(12))
+                            .await;
+                        let settled = this
+                            .update_in(cx, |_, window, _| {
+                                !crate::host::scale_mismatch(window).is_some()
+                            })
+                            .unwrap_or(true);
+                        if settled {
+                            break;
+                        }
+                    }
+                    let _ = this.update_in(cx, |_, window, _| {
+                        crate::host::reveal(window);
+                        true
+                    });
                 }
             })
             .detach();
