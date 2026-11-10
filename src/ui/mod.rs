@@ -588,25 +588,36 @@ impl WisperApp {
         let app = self.last_app.clone();
         let store = self.core.store.clone();
         let sink = self.sink.clone();
+        let dictation = self.core.dictation.clone();
         std::thread::spawn(move || {
+            let focusing = Instant::now();
             // A click on ✓ moved focus to the pill; give the target its focus
             // back before the keystroke, or the paste lands in our own window.
-            crate::host::activate_app(&app);
             // Activation is async underneath the OS answer, so wait for the
-            // target to actually be frontmost before the keystroke leaves: a
-            // paste sent while focus is mid-flight lands nowhere useful, and
-            // the clipboard would already hold the text the person could paste
-            // by hand.
-            crate::host::await_frontmost(&app, 2_000);
+            // target to actually be frontmost — and believe the answer. A
+            // target that never arrives gets no keystroke: typing the dictation
+            // into whichever window does have the focus is worse than leaving it
+            // on the clipboard for the person to paste.
+            let delivered = crate::host::bring_forward(&app, 700);
+            let focus = focusing.elapsed();
             std::thread::sleep(Duration::from_millis(90));
+            let inserting = Instant::now();
             // The insert runs on this worker, and a panic there must surface
             // as the turn's Failed event rather than take the process down: an
-            // aborting thread takes the whole app with it, which is how the
-            // window came to close in the middle of a paste. The dictation is
-            // on the clipboard either way, so nothing the person said is lost.
+            // aborting thread takes the whole app with it. The dictation is on
+            // the clipboard either way, so nothing the person said is lost.
             let inserted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::host::insert_text(&text)
+                crate::host::insert_text(&text, delivered)
             }));
+            let insert = inserting.elapsed();
+            eprintln!(
+                "meliora-wisper: turn paste: focus {focus:?}, insert {insert:?}, delivered \
+                 {delivered}, {} since the stop request",
+                dictation
+                    .since_stop_requested()
+                    .map(|elapsed| format!("{} ms", elapsed.as_millis()))
+                    .unwrap_or_else(|| "an unmeasured time".to_string())
+            );
             eprintln!("meliora-wisper: the paste step answered: {inserted:?}");
             let displaced = match inserted {
                 Ok(Ok(displaced)) => displaced,
@@ -633,7 +644,17 @@ impl WisperApp {
             let mut history = History::new(&store);
             history.push(history_text(&interim, &text), app);
             ClipboardHistory::record(&store, displaced, &text);
-            sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
+            if delivered {
+                sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
+            } else {
+                // The words are on the clipboard and in the history, so the turn
+                // is not lost — but the paste did not go where it was meant to,
+                // and the pill says so instead of claiming "Pasted ✓".
+                sink(UiEvent::Dictation(DictationEvent::Failed {
+                    message: "Copied — the app did not come forward. Press ⌘V to paste."
+                        .to_string(),
+                }));
+            }
         });
         cx.notify();
     }
