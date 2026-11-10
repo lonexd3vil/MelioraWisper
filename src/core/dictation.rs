@@ -569,6 +569,14 @@ impl DictationManager {
         self.set_release_pending(true);
         let epoch = self.bump_epoch();
         let this = Arc::clone(self);
+        // The give-up timer belongs to the release too, not only to a stop: a
+        // release whose words never arrive would otherwise leave a turn that
+        // believes it is listening to a microphone that is already closed.
+        let deadline = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(FINAL_TIMEOUT_MS));
+            deadline.time_out(epoch);
+        });
         std::thread::spawn(move || this.settle_release(epoch));
     }
 
