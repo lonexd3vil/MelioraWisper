@@ -547,16 +547,47 @@ impl WisperApp {
             // A click on ✓ moved focus to the pill; give the target its focus
             // back before the keystroke, or the paste lands in our own window.
             crate::host::activate_app(&app);
+            // Activation is async underneath the OS answer, so wait for the
+            // target to actually be frontmost before the keystroke leaves: a
+            // paste sent while focus is mid-flight lands nowhere useful, and
+            // the clipboard would already hold the text the person could paste
+            // by hand.
+            crate::host::await_frontmost(&app, 2_000);
             std::thread::sleep(Duration::from_millis(90));
-            match crate::host::insert_text(&text) {
-                Ok(displaced) => {
-                    let mut history = History::new(&store);
-                    history.push(history_text(&interim, &text), app);
-                    ClipboardHistory::record(&store, displaced, &text);
-                    sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
+            // The insert runs on this worker, and a panic there must surface
+            // as the turn's Failed event rather than take the process down: an
+            // aborting thread takes the whole app with it, which is how the
+            // window came to close in the middle of a paste. The dictation is
+            // on the clipboard either way, so nothing the person said is lost.
+            let inserted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::host::insert_text(&text)
+            }));
+            let displaced = match inserted {
+                Ok(Ok(displaced)) => displaced,
+                Ok(Err(message)) => {
+                    sink(UiEvent::Dictation(DictationEvent::Failed { message }));
+                    return;
                 }
-                Err(message) => sink(UiEvent::Dictation(DictationEvent::Failed { message })),
-            }
+                Err(payload) => {
+                    let reason = payload
+                        .downcast_ref::<String>()
+                        .map(|value| value.clone())
+                        .or_else(|| {
+                            payload
+                                .downcast_ref::<&str>()
+                                .map(|value| (*value).to_string())
+                        })
+                        .unwrap_or_else(|| "the paste step panicked".to_string());
+                    sink(UiEvent::Dictation(DictationEvent::Failed {
+                        message: format!("Wisper could not paste: {reason}"),
+                    }));
+                    return;
+                }
+            };
+            let mut history = History::new(&store);
+            history.push(history_text(&interim, &text), app);
+            ClipboardHistory::record(&store, displaced, &text);
+            sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
         });
         cx.notify();
     }

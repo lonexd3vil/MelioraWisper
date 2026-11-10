@@ -898,6 +898,33 @@ fn send_paste() -> Result<(), String> {
     Ok(())
 }
 
+/// Wait, briefly, for [app] to become the frontmost app.
+///
+/// A click on ✓ hands focus to the pill before the paste keystroke is sent, and
+/// the hand-back has to actually land before the keystroke goes out: otherwise
+/// the paste rides focus that has not arrived yet and lands in the pill, or
+/// nowhere the person meant, while the clipboard already holds the dictation.
+/// The bound keeps a slow app from holding a finished turn hostage; an empty
+/// or self-referencing name is the "nothing to wait for" case and returns at
+/// once.
+pub fn await_frontmost(app: &str, timeout_ms: u64) -> bool {
+    let needle = app.trim().to_ascii_lowercase();
+    if needle.is_empty() || needle.contains("wisper") {
+        return true;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return true;
+        }
+        let frontmost = frontmost_app().to_ascii_lowercase();
+        if frontmost.contains(&needle) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The frontmost app name, for per-app style. Best-effort: empty when the OS
 /// cannot answer, never a guess.
 pub fn frontmost_app() -> String {
