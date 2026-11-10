@@ -1185,18 +1185,86 @@ pub fn bring_forward(app: &str, timeout_ms: u64) -> bool {
     false
 }
 
-/// The frontmost app name, for per-app style. Best-effort: empty when the OS
-/// cannot answer, never a guess.
+/// The frontmost app as the main thread last read it.
+///
+/// AppKit's answer is a main-thread property, so the main thread reads it — on
+/// the pill's own poll tick, and again whenever a turn starts — and the workers
+/// that need it read this. The direct read costs microseconds; the `osascript`
+/// spawn it replaces cost 213 ms (five runs, 192–225), and the paste's focus
+/// wait paid that price on *every* poll, which is where most of the wait went.
+#[cfg(target_os = "macos")]
+static FRONTMOST: Mutex<Option<String>> = Mutex::new(None);
+
+/// Read the frontmost app from AppKit and remember it. A no-op off the main
+/// thread, which cannot ask AppKit, and off macOS, which has no AppKit.
+#[cfg(target_os = "macos")]
+pub fn refresh_frontmost() {
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let name = app_kit_frontmost(main);
+    if name.is_empty() {
+        return;
+    }
+    *FRONTMOST.lock().unwrap_or_else(|error| error.into_inner()) = Some(name);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn refresh_frontmost() {}
+
+/// `NSWorkspace.sharedWorkspace.frontmostApplication.localizedName`, read on the
+/// main thread. Empty when AppKit names no app, never a guess.
+#[cfg(target_os = "macos")]
+fn app_kit_frontmost(_main: objc2::MainThreadMarker) -> String {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
+        if workspace.is_null() {
+            return String::new();
+        }
+        let running: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        if running.is_null() {
+            return String::new();
+        }
+        let name: *mut AnyObject = msg_send![running, localizedName];
+        if name.is_null() {
+            return String::new();
+        }
+        let utf8: *const std::os::raw::c_char = msg_send![name, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(utf8)
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+/// The frontmost app name, for per-app style and for the paste's focus wait.
+/// Best-effort: empty when the OS cannot answer, never a guess.
 pub fn frontmost_app() -> String {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("osascript")
-            .args(["-e", "tell application \"System Events\" to get name of first application process whose frontmost is true"])
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default()
+        if let Some(name) = FRONTMOST
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return name;
+        }
+        // No reading yet — before the first pill frame, say. This thread may be
+        // the main one, in which case the answer is free; a worker falls back to
+        // the query that always works.
+        if let Some(main) = objc2::MainThreadMarker::new() {
+            let name = app_kit_frontmost(main);
+            if !name.is_empty() {
+                *FRONTMOST.lock().unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
+            }
+            return name;
+        }
+        osascript_frontmost()
     }
     #[cfg(target_os = "windows")]
     {
@@ -1221,9 +1289,35 @@ pub fn frontmost_app() -> String {
     }
 }
 
+/// The slow way to ask which app is frontmost: a `System Events` spawn. Kept as
+/// the fallback for a worker thread that has no cached answer, not as the path.
+#[cfg(target_os = "macos")]
+fn osascript_frontmost() -> String {
+    std::process::Command::new("osascript")
+        .args(["-e", "tell application \"System Events\" to get name of first application process whose frontmost is true"])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The workers read the cached name instead of spawning anything, which is
+    /// the whole point: the focus wait asks this every few milliseconds.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_cached_frontmost_app_is_read_without_asking_the_system() {
+        *FRONTMOST.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some("CachedApp".to_string());
+        let started = std::time::Instant::now();
+        assert_eq!(frontmost_app(), "CachedApp");
+        assert!(started.elapsed() < std::time::Duration::from_millis(5));
+        *FRONTMOST.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
 
     #[test]
     fn the_tray_glyph_is_a_mic_with_an_open_background() {
