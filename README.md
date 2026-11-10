@@ -5,10 +5,10 @@ text lands in whatever app has focus.
 
 **Rust + GPUI** — the pill, the waveform, the transcript and every pixel are
 drawn by Zed's GPU toolkit. There is no WebView and no second speech engine:
-the microphone, the transcription and the polish model all belong to Meliora
-Desktop, reached over the loopback extensions API (`meliora-extensions.json`,
-protocol 2, per-launch token). This app asks and renders; the desktop decides
-and speaks.
+Wispr records locally, then sends the finished clip to Meliora Desktop for
+transcription and the polish model over the loopback extensions API
+(`meliora-extensions.json`, protocol 2, per-launch token). This app captures
+and renders; the desktop decides and speaks.
 
 > **Status: the end-to-end loop works.** Discovery, the health gate, the voice
 > session, interim/final transcripts, Brain polish, dictionary + per-app
@@ -16,7 +16,8 @@ and speaks.
 > history and the risk signal are all wired to the real contract shapes. The
 > pill is a notch: 112 × 28 at rest, options on hover, a 288 × 52 waveform
 > capsule with ✓ and ✕ while recording. A human on macOS still needs to accept
-> the mic prompt, press the hotkey in a real app, and watch the paste land.
+> the microphone prompt for Wispr, press the hotkey in a real app, and watch the
+> paste land.
 
 Wispr Flow parity, in Meliora terms:
 
@@ -153,5 +154,5 @@ cargo fmt --check
 
 `cargo test` covers hotkey parsing, dictionary normalization, polish-prompt
 assembly, snippet expansion, history capping, bridge protocol gating and token
-redaction. A human still checks: the pill edge/seam/blur, the mic prompt, one
+redaction. A human still checks: the pill edge/seam/blur, the microphone prompt, one
 paste into a real third-party app, and the four gate sentences.
