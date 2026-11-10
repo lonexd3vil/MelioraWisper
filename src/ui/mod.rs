@@ -1397,8 +1397,9 @@ mod tests {
         assert_eq!(lifted, 0.8, "a rising bar lifts its cap at once");
         assert!(hold > 0.0);
 
-        let (held, hold) = hold_peak(lifted, hold, 0.2, 0.016);
+        let (held, remaining) = hold_peak(lifted, hold, 0.2, 0.016);
         assert_eq!(held, lifted, "the cap does not move while it holds");
+        assert!(remaining < hold, "the hold has to run down");
 
         let (fallen, _) = hold_peak(held, 0.0, 0.2, 0.2);
         assert!(fallen < held, "the cap never falls once the hold is over");
