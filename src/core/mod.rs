@@ -46,9 +46,18 @@ pub enum SessionState {
 /// values from the desktop's own UI — never recomputed here.
 #[derive(Debug, Clone, Default)]
 pub struct LevelFrame {
+    /// Loudness above this Mac's own noise floor: 0 is the floor, 1 is a voice
+    /// close to full scale. A quiet room reads 0 rather than a small number, so
+    /// the pill never draws its own hiss.
     pub rms: f32,
+    /// Spectral shape, one value per band-pass centre in `recorder::BAND_CENTRES`.
+    /// Each band is gated on its own noise floor and scaled against the frame's
+    /// loudest band, so the row shows a voice's shape and not its room.
     pub bands: [f32; 5],
     pub is_speaking: bool,
+    /// Fundamental frequency in Hz, 0 when the frame is unvoiced or too quiet to
+    /// measure. Intonation, not loudness: the pill colours with it.
+    pub pitch: f32,
 }
 
 /// Dictation turns, as the state machine sees them.

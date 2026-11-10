@@ -47,28 +47,74 @@ const RELEASE_SECONDS: f32 = 0.18;
 const BAND_ATTACK_SECONDS: f32 = 0.008;
 const BAND_RELEASE_SECONDS: f32 = 0.14;
 
-/// Display windows in dBFS: the floor is 0 and the ceiling is 1. Full scale is
-/// -3 dBFS because a microphone that reaches it is already clipping; a band's
-/// magnitude sits below the full-band level by construction, so its window
-/// starts lower.
-const LEVEL_FLOOR_DB: f32 = -55.0;
-const LEVEL_CEIL_DB: f32 = -3.0;
+/// The room's own level is measured, not assumed: every microphone and every
+/// room hiss differently, and a fixed floor either draws the hiss or hides a
+/// whisper. A frame has to stand [GATE_DB] above the tracked floor before it is
+/// a voice at all, and [SPAN_DB] above that reads as full scale.
+const GATE_DB: f32 = 5.0;
+const SPAN_DB: f32 = 22.0;
+
+/// How the floor is measured: the quietest frame of the last [FLOOR_FRAMES]
+/// (1.5 s at 60 Hz) plus a small bias. A quiet room therefore reads exactly 0,
+/// and a fan that switches on becomes the new floor instead of a waveform.
+const FLOOR_FRAMES: usize = 90;
+const FLOOR_BIAS_DB: f32 = 2.0;
+/// Where the floor starts, and the clamp it lives in: below -90 dBFS there is
+/// nothing left to subtract, above -20 dBFS a "room" is really a voice.
+const FLOOR_START_DB: f32 = -60.0;
+const FLOOR_MIN_DB: f32 = -90.0;
+const FLOOR_MAX_DB: f32 = -20.0;
+/// A room that has not varied by more than [NOISE_DYNAMICS_DB] over the window,
+/// while the frame itself sits within [NOISE_BAND_DB] of that window's quietest
+/// point, is noise and not speech: it reads 0 instead of a ripple. Speech always
+/// swings further than this, and a sustained vowel sits above the window's floor
+/// rather than on it, so neither is mistaken for a room.
+const NOISE_DYNAMICS_DB: f32 = 6.0;
+const NOISE_BAND_DB: f32 = 6.0;
+
+/// How fast a band's floor climbs back towards its own noise (dB a second), how
+/// quickly it drops onto a quieter band (time constant), and how far below the
+/// frame that is raising it the floor is allowed to stay. The margin is the
+/// guarantee that a voice cannot become the floor it is measured against.
+const FLOOR_RISE_DB: f32 = 2.5;
+const FLOOR_FALL_SECONDS: f32 = 0.25;
+const FLOOR_MARGIN_DB: f32 = 12.0;
+
+/// Pitch: normalised autocorrelation over the last [PITCH_WINDOW] samples of the
+/// signal decimated to [PITCH_RATE]. 8 kHz resolves 80–400 Hz in 20–100 samples
+/// of lag, and a 32 ms window holds four periods of a 120 Hz voice.
+const PITCH_RATE: f32 = 8_000.0;
+const PITCH_WINDOW: usize = 256;
+const PITCH_MIN_HZ: f32 = 80.0;
+const PITCH_MAX_HZ: f32 = 400.0;
+/// Below this normalised correlation the window is unvoiced — a consonant, a
+/// click, a breath — so there is no pitch to report.
+const PITCH_VOICING: f32 = 0.45;
+/// Pitch is held for a few frames after voicing stops so a word's intonation does
+/// not blink out between its syllables.
+const PITCH_HOLD_FRAMES: u32 = 8;
+/// One-pole smoothing on the pitch track: fast enough for a syllable's rise,
+/// slow enough that the estimator's own jitter does not tint the bar.
+const PITCH_SMOOTH_SECONDS: f32 = 0.035;
 
 /// How narrow one band is. A quarter of an octave: wide enough that a voice
 /// never falls between two bars, narrow enough that neighbouring bars are not
 /// copies of one another.
 const BAND_Q: f32 = 4.0;
 
-/// A band below -62 dBFS is silence, and every band within 36 dB of the loudest
-/// one gets a bar: the shape is relative to the frame's own peak, because an
-/// absolute window pins every loud band at full scale and the row reads flat
-/// exactly when someone is speaking. The absolute loudness is [LevelFrame::rms].
-const BAND_FLOOR_DB: f32 = -62.0;
+/// Every band within 36 dB of the frame's loudest one gets a bar: the shape is
+/// relative to the frame's own peak, because an absolute window pins every loud
+/// band at full scale and the row reads flat exactly when someone is speaking.
+/// The absolute loudness is [LevelFrame::rms], and a band has to clear its own
+/// tracked floor by this much before it is part of the shape — a fifth of an
+/// octave is noisier than the full band, so it asks for more than [GATE_DB].
+const BAND_GATE_DB: f32 = GATE_DB + 4.0;
 const BAND_SHAPE_DB: f32 = 36.0;
 
-/// Speech counts above -46 dBFS, and keeps counting for a fifth of a second
-/// after it falls, so the pill's dot does not blink between syllables.
-const SPEAKING_FLOOR: f32 = 0.005;
+/// Speech is any frame that cleared the gate, and it keeps counting for a fifth
+/// of a second after it falls, so the pill's dot does not blink between
+/// syllables.
+const SPEAKING_LEVEL: f32 = 0.02;
 const SPEAKING_HOLD_FRAMES: u32 = 12;
 
 /// A finished dictation is transcribed in fixed-length chunks while the mic is
@@ -193,6 +239,31 @@ struct Meter {
     filters: [Biquad; 5],
     /// Meter frames of hold left on [LevelFrame::is_speaking].
     speaking: u32,
+    /// The last [FLOOR_FRAMES] broadband levels in dBFS, and where the next one
+    /// goes: the floor is the minimum of these, so it follows the room without
+    /// ever being dragged up by a voice that is only passing through.
+    recent: [f32; FLOOR_FRAMES],
+    recent_at: usize,
+    /// How many frames have actually been recorded into [Meter::recent]. A
+    /// capture reads the room from what it has heard, never from the seed values
+    /// in the rest of the ring: a loud room must read 0 on its first frame, not
+    /// a tall bar that waits a second and a half for the window to fill.
+    recent_len: usize,
+    /// The floor each band is measured against. Bands are narrower than the full
+    /// signal and noisier, so each one tracks its own room.
+    band_floors: [f32; 5],
+    /// Interleaved sample index at the last frame, so the floor's window is
+    /// measured in real seconds rather than in frames.
+    framed_at: usize,
+    /// Decimated mono history for the pitch estimate, and the decimation phase
+    /// that fills it. The ring holds the newest [PITCH_WINDOW] samples.
+    pitch_phase: f32,
+    history: [f32; PITCH_WINDOW],
+    history_at: usize,
+    pitch: f32,
+    /// Frames of hold left on the pitch track, so a consonant between two vowels
+    /// keeps the intonation instead of blanking it.
+    voiced: u32,
 }
 
 impl Default for Meter {
@@ -217,6 +288,16 @@ impl Meter {
                 Biquad::band_pass(BAND_CENTRES[band], rate, BAND_Q)
             }),
             speaking: 0,
+            recent: [FLOOR_START_DB; FLOOR_FRAMES],
+            recent_at: 0,
+            recent_len: 0,
+            band_floors: [FLOOR_START_DB; 5],
+            framed_at: 0,
+            pitch_phase: 0.0,
+            history: [0.0; PITCH_WINDOW],
+            history_at: 0,
+            pitch: 0.0,
+            voiced: 0,
         }
     }
 
@@ -232,6 +313,7 @@ impl Meter {
             let mono = samples[index..end].iter().sum::<f32>() / self.channels as f32;
             let mono = mono.clamp(-1.0, 1.0);
             self.power.push(mono * mono);
+            self.push_pitch_sample(mono);
             for (filter, band) in self.filters.iter_mut().zip(self.bands.iter_mut()) {
                 let filtered = filter.push(mono);
                 band.push(filtered.abs());
@@ -241,43 +323,285 @@ impl Meter {
         self.cursor = to;
     }
 
+    /// Add one sample to the pitch window: a signal decimated to [PITCH_RATE] by
+    /// a phase accumulator, so any device rate lands on the same analysis rate.
+    fn push_pitch_sample(&mut self, mono: f32) {
+        self.pitch_phase += PITCH_RATE;
+        if self.pitch_phase < self.rate {
+            return;
+        }
+        self.pitch_phase -= self.rate;
+        self.history[self.history_at] = mono;
+        self.history_at = (self.history_at + 1) % PITCH_WINDOW;
+    }
+
     /// The current reading, and one step of the speaking hold.
+    ///
+    /// Everything here is measured against this Mac's own room: the level is how
+    /// far the frame stands above the quietest frame of the last 1.5 s, and each
+    /// band is how far it stands above its own floor. A room that never moves —
+    /// the fan, the hiss, the mains hum — is the floor itself and reads 0, so the
+    /// pill never draws the room it is listening in.
     fn frame(&mut self) -> LevelFrame {
+        let elapsed = self.frame_seconds();
         let amplitude = self.power.value.max(0.0).sqrt();
-        let rms = display_level(amplitude, LEVEL_FLOOR_DB, LEVEL_CEIL_DB);
+        let db = decibels(amplitude);
+        let floor = self.noise_floor(db, elapsed);
+        let level = if self.noise_only(db) {
+            0.0
+        } else {
+            level_above_floor(db, floor)
+        };
+
         let measured: [f32; 5] =
-            std::array::from_fn(|band| 20.0 * self.bands[band].value.max(1e-7).log10());
-        let peak = measured.iter().copied().fold(f32::MIN, f32::max);
-        let bands = if peak <= BAND_FLOOR_DB {
+            std::array::from_fn(|band| decibels(self.bands[band].value.max(1e-7)));
+        let band_floors = &mut self.band_floors;
+        let floors: [f32; 5] = std::array::from_fn(|band| {
+            track_floor(&mut band_floors[band], measured[band], elapsed)
+        });
+        let snr: [f32; 5] = std::array::from_fn(|band| measured[band] - floors[band]);
+        let peak = snr.iter().copied().fold(f32::MIN, f32::max);
+        let bands = if level <= 0.0 || peak < BAND_GATE_DB {
+            // Nothing is being said, so no band is lit: the shape is a reading of
+            // a voice, never of the room that voice is in.
             [0.0; 5]
         } else {
             // Each band's distance below this frame's loudest one, over the
-            // shape window: the quietest band still visible is 36 dB down.
+            // shape window: the quietest band still visible is 36 dB down, and a
+            // band that has not cleared its own floor is not part of the shape
+            // at all.
             std::array::from_fn(|band| {
-                ((measured[band] - (peak - BAND_SHAPE_DB)) / BAND_SHAPE_DB).clamp(0.0, 1.0)
+                if snr[band] < BAND_GATE_DB {
+                    return 0.0;
+                }
+                ((snr[band] - (peak - BAND_SHAPE_DB)) / BAND_SHAPE_DB).clamp(0.0, 1.0)
             })
         };
-        if amplitude > SPEAKING_FLOOR {
+
+        let pitch = self.estimate_pitch(level, elapsed);
+        if level > SPEAKING_LEVEL {
             self.speaking = SPEAKING_HOLD_FRAMES;
         } else {
             self.speaking = self.speaking.saturating_sub(1);
         }
         LevelFrame {
-            rms,
+            rms: level,
             bands,
             is_speaking: self.speaking > 0,
+            pitch,
         }
+    }
+
+    /// Seconds of audio folded in since the last frame, so the floor's window and
+    /// the pitch track move in real time and not in render frames.
+    fn frame_seconds(&mut self) -> f32 {
+        let elapsed =
+            self.cursor.saturating_sub(self.framed_at) as f32 / (self.rate * self.channels as f32);
+        self.framed_at = self.cursor;
+        elapsed
+    }
+
+    /// The room's level now: the quietest frame of the last 1.5 s plus the bias,
+    /// in dBFS. A voice cannot raise it, because it does not own the minimum, and
+    /// a fan that switches on becomes the new floor within one window.
+    fn noise_floor(&mut self, db: f32, elapsed: f32) -> f32 {
+        if elapsed > 0.0 {
+            self.recent[self.recent_at] = db;
+            self.recent_at = (self.recent_at + 1) % FLOOR_FRAMES;
+            self.recent_len = (self.recent_len + 1).min(FLOOR_FRAMES);
+        }
+        match self.recent_stats() {
+            Some((quietest, _)) => (quietest + FLOOR_BIAS_DB).clamp(FLOOR_MIN_DB, FLOOR_MAX_DB),
+            // Nothing has been heard yet, so there is no floor to measure against.
+            None => FLOOR_START_DB,
+        }
+    }
+
+    /// The quietest and loudest frame of the window, over the frames that have
+    /// actually arrived.
+    fn recent_stats(&self) -> Option<(f32, f32)> {
+        let heard = if self.recent_len < FLOOR_FRAMES {
+            &self.recent[..self.recent_len]
+        } else {
+            &self.recent[..]
+        };
+        heard.iter().fold(None, |stats: Option<(f32, f32)>, value| {
+            Some(match stats {
+                None => (*value, *value),
+                Some((quietest, loudest)) => (quietest.min(*value), loudest.max(*value)),
+            })
+        })
+    }
+
+    /// True when this frame is the room and not a voice: the window has not moved
+    /// and the frame sits on the window's own floor. Steady noise is the one
+    /// thing a level gate alone cannot separate from a held vowel, because a
+    /// vowel is loud and a fan is loud too.
+    fn noise_only(&self, db: f32) -> bool {
+        match self.recent_stats() {
+            Some((quietest, loudest)) => {
+                loudest - quietest < NOISE_DYNAMICS_DB && db - quietest < NOISE_BAND_DB
+            }
+            // A capture that has not heard anything yet is not a voice.
+            None => true,
+        }
+    }
+
+    /// The voice's fundamental, or 0 when the window is unvoiced or too quiet to
+    /// measure. Held for a few frames across consonants, smoothed across
+    /// syllables, and protected against octave jumps — the estimator's usual
+    /// failure, which would otherwise flash the colour an octave out.
+    fn estimate_pitch(&mut self, level: f32, elapsed: f32) -> f32 {
+        if elapsed <= 0.0 {
+            return self.pitch;
+        }
+        let measured = if level > 0.0 {
+            self.autocorrelate_pitch()
+        } else {
+            0.0
+        };
+        if measured > 0.0 {
+            self.voiced = PITCH_HOLD_FRAMES;
+            let step = 1.0 - (-elapsed / PITCH_SMOOTH_SECONDS).exp();
+            self.pitch = if self.pitch <= 0.0 {
+                measured
+            } else {
+                let ratio = measured / self.pitch;
+                if (ratio - 2.0).abs() < 0.2 || (ratio - 0.5).abs() < 0.06 {
+                    self.pitch
+                } else {
+                    self.pitch + (measured - self.pitch) * step
+                }
+            };
+        } else if self.voiced > 0 {
+            self.voiced -= 1;
+        } else {
+            self.pitch = 0.0;
+        }
+        self.pitch
+    }
+
+    /// The fundamental of the last [PITCH_WINDOW] decimated samples, or 0 when
+    /// nothing in it is periodic enough to call a pitch.
+    ///
+    /// Normalised autocorrelation over the lags that cover
+    /// [PITCH_MIN_HZ]..[PITCH_MAX_HZ], refined by a parabola through the winning
+    /// lag and its neighbours: at 8 kHz one lag is 40 Hz at the top of the range,
+    /// which is coarser than a voice moves.
+    fn autocorrelate_pitch(&self) -> f32 {
+        let oldest = self.history_at;
+        let sample = |index: usize| self.history[(oldest + index) % PITCH_WINDOW];
+        let min_lag = (PITCH_RATE / PITCH_MAX_HZ) as usize;
+        let max_lag = (PITCH_RATE / PITCH_MIN_HZ) as usize;
+        let window = PITCH_WINDOW.saturating_sub(max_lag);
+        if window < min_lag * 2 {
+            return 0.0;
+        }
+
+        let mut scores = [0.0f32; 128];
+        let mut best_lag = min_lag;
+        for lag in min_lag..=max_lag {
+            scores[lag] = correlation(&sample, lag, window);
+            if scores[lag] > scores[best_lag] {
+                best_lag = lag;
+            }
+        }
+        if scores[best_lag] < PITCH_VOICING {
+            return 0.0;
+        }
+
+        // A periodic window correlates just as well at two periods as at one, so
+        // the global maximum can be a subharmonic: take the first lag that is
+        // within a tenth of the best and is a peak of its own. That is the
+        // fundamental, and it keeps a voice an octave from dropping out of the
+        // track when one of its harmonics is stronger than the fundamental.
+        let floor = (scores[best_lag] * 0.9).max(PITCH_VOICING);
+        let mut chosen = best_lag;
+        for lag in min_lag..=max_lag {
+            if scores[lag] >= floor && scores[lag] >= scores[(lag + 1).min(max_lag)] {
+                chosen = lag;
+                break;
+            }
+        }
+
+        let mut lag = chosen as f32;
+        if chosen > min_lag && chosen < max_lag {
+            let previous = scores[chosen - 1];
+            let next = scores[chosen + 1];
+            let curvature = previous - 2.0 * scores[chosen] + next;
+            if curvature < -1e-6 {
+                let delta = 0.5 * (previous - next) / curvature;
+                // A flat peak — a pure tone, where every lag near it is equally
+                // good — would otherwise be extrapolated into nonsense.
+                if delta.abs() < 0.5 {
+                    lag += delta;
+                }
+            }
+        }
+        (PITCH_RATE / lag.clamp(1.0, PITCH_WINDOW as f32)).clamp(PITCH_MIN_HZ, PITCH_MAX_HZ)
     }
 }
 
-/// A linear amplitude as a display level: [floor_db] is 0, [ceil_db] is 1.
+/// A linear amplitude in dBFS.
+fn decibels(amplitude: f32) -> f32 {
+    20.0 * amplitude.max(1e-7).log10()
+}
+
+/// How far a frame stands above the room, as a display level: 0 at the gate, and
+/// approached but never reached at the top of the scale.
 ///
 /// The mapping is in decibels because loudness is: a linear scale would spend
 /// most of a bar's height on levels nobody speaks at, and the first quiet word
-/// would be indistinguishable from silence.
-fn display_level(amplitude: f32, floor_db: f32, ceil_db: f32) -> f32 {
-    let db = 20.0 * amplitude.max(1e-7).log10();
-    ((db - floor_db) / (ceil_db - floor_db)).clamp(0.0, 1.0)
+/// would be indistinguishable from silence. The exponential knee is what keeps a
+/// shout from flattening the row — a hard clamp would hold every loud syllable at
+/// exactly full scale — while still leaving a whisper room to move.
+fn level_above_floor(db: f32, floor_db: f32) -> f32 {
+    let above = db - floor_db - GATE_DB;
+    if above <= 0.0 {
+        0.0
+    } else {
+        1.0 - (-above / SPAN_DB).exp()
+    }
+}
+
+/// Move one band's floor toward what its own part of the spectrum is doing.
+///
+/// Down immediately, so a notch that quiets down stops lighting its band, and up
+/// no faster than [FLOOR_RISE_DB] a second, so a voice passing through cannot
+/// become the floor it is measured against.
+fn track_floor(floor: &mut f32, db: f32, elapsed: f32) -> f32 {
+    if elapsed > 0.0 {
+        if db < *floor {
+            let step = 1.0 - (-elapsed / FLOOR_FALL_SECONDS).exp();
+            *floor += (db - *floor) * step;
+        } else {
+            *floor = (*floor + FLOOR_RISE_DB * elapsed).min(db - FLOOR_MARGIN_DB);
+        }
+        *floor = floor.clamp(FLOOR_MIN_DB, FLOOR_MAX_DB);
+    }
+    *floor
+}
+
+/// The normalised correlation of the window against itself at [lag]: 1 for a
+/// perfectly periodic window, near 0 for noise. Normalising by both windows'
+/// energy is what keeps a loud harmonic from winning on amplitude alone.
+fn correlation(sample: &impl Fn(usize) -> f32, lag: usize, window: usize) -> f32 {
+    let mut near = 0.0f32;
+    let mut far = 0.0f32;
+    let mut product = 0.0f32;
+    for index in 0..window {
+        let a = sample(index);
+        let b = sample(index + lag);
+        product += a * b;
+        near += a * a;
+        far += b * b;
+    }
+    let energy = (near * far).sqrt();
+    if energy < 1e-9 {
+        0.0
+    } else {
+        product / energy
+    }
 }
 
 /// A capture whose stream is closed but whose samples are still held.
@@ -839,6 +1163,11 @@ mod tests {
     #[test]
     fn a_tone_lights_the_band_that_holds_it() {
         let mut meter = Meter::new(48_000.0, 1);
+        // A capture always opens on the room before anyone speaks; the meter
+        // needs that much to know what silence is, and this is it.
+        let quiet = vec![0.0f32; 4_800];
+        meter.fold(&quiet, 0, quiet.len());
+        assert_eq!(meter.frame().rms, 0.0);
         let samples = tone(48_000.0, 1_000.0, 0.4, 0.25);
         meter.fold(&samples, 0, samples.len());
         let frame = meter.frame();
@@ -890,6 +1219,9 @@ mod tests {
     #[test]
     fn the_meter_falls_slower_than_it_rises() {
         let mut meter = Meter::new(48_000.0, 1);
+        let quiet = vec![0.0f32; 4_800];
+        meter.fold(&quiet, 0, quiet.len());
+        assert_eq!(meter.frame().rms, 0.0);
         let loud = tone(48_000.0, 400.0, 0.3, 0.3);
         meter.fold(&loud, 0, loud.len());
         let held = meter.frame().rms;
@@ -915,12 +1247,19 @@ mod tests {
 
     #[test]
     fn a_stereo_capture_is_metered_as_mono() {
-        let mono = tone(48_000.0, 500.0, 0.25, 0.2);
+        // Both captures open on the same room, so both have a floor to subtract
+        // before the tone arrives.
+        let mut mono = vec![0.0f32; 4_800];
+        mono.extend(tone(48_000.0, 500.0, 0.25, 0.2));
         let stereo: Vec<f32> = mono.iter().flat_map(|sample| [*sample, *sample]).collect();
         let mut one = Meter::new(48_000.0, 1);
-        one.fold(&mono, 0, mono.len());
+        one.fold(&mono, 0, 4_800);
+        one.fold(&mono, 4_800, mono.len());
+        one.frame();
         let mut two = Meter::new(48_000.0, 2);
-        two.fold(&stereo, 0, stereo.len());
+        two.fold(&stereo, 0, 9_600);
+        two.fold(&stereo, 9_600, stereo.len());
+        two.frame();
         let (mono_level, stereo_level) = (one.frame().rms, two.frame().rms);
         assert!(
             (mono_level - stereo_level).abs() < 0.02,
@@ -928,11 +1267,157 @@ mod tests {
         );
     }
 
+    /// Deterministic hiss: white noise from a tiny LCG, so a test runs the same
+    /// way every time and "the room" can be pinned exactly.
+    fn hiss(rate: f32, amplitude: f32, seconds: f32, seed: u32) -> Vec<f32> {
+        let count = (rate * seconds) as usize;
+        let mut state = seed;
+        (0..count)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let unit = (state >> 8) as f32 / (1u32 << 24) as f32;
+                amplitude * (unit * 2.0 - 1.0)
+            })
+            .collect()
+    }
+
+    /// Feed [samples] through the meter the way the pill does — about sixty
+    /// frames a second — so the floor's window and the pitch hold move as they
+    /// would live, and return the last frame.
+    fn play(samples: &[f32], meter: &mut Meter, at: &mut usize, frames: usize) -> LevelFrame {
+        let step = (48_000.0 / 60.0) as usize;
+        let mut frame = meter.frame();
+        for _ in 0..frames {
+            let next = (*at + step).min(samples.len());
+            meter.fold(samples, *at, next);
+            *at = next;
+            frame = meter.frame();
+        }
+        frame
+    }
+
+    #[test]
+    fn the_room_is_measured_and_never_drawn() {
+        // A fan and a hiss: loud enough to move an undamped meter, and steady
+        // enough that it is the room rather than a voice.
+        let room = hiss(48_000.0, 0.01, 2.0, 7);
+        let mut meter = Meter::new(48_000.0, 1);
+        let mut at = 0;
+        let frame = play(&room, &mut meter, &mut at, 120);
+        assert_eq!(
+            frame.rms, 0.0,
+            "the room was drawn at {} of full scale",
+            frame.rms
+        );
+        assert!(
+            frame.bands.iter().all(|band| *band == 0.0),
+            "a band answered the room: {:?}",
+            frame.bands
+        );
+        assert!(!frame.is_speaking, "the room is not somebody talking");
+    }
+
+    #[test]
+    fn a_loud_room_reads_zero_from_its_first_frame() {
+        // A capture in a noisy room has no history to learn its floor from, and a
+        // window seeded with a guess would draw the fan at full height until the
+        // real frames replaced it. The first frame has to read the room it just
+        // heard.
+        let room = hiss(48_000.0, 0.02, 0.5, 5);
+        let mut meter = Meter::new(48_000.0, 1);
+        let mut at = 0;
+        let frame = play(&room, &mut meter, &mut at, 1);
+        assert_eq!(
+            frame.rms, 0.0,
+            "the first frame drew the room at {}",
+            frame.rms
+        );
+    }
+
+    #[test]
+    fn a_voice_over_the_room_is_still_a_voice() {
+        let room = hiss(48_000.0, 0.012, 3.0, 11);
+        let mut meter = Meter::new(48_000.0, 1);
+        let mut at = 0;
+        assert_eq!(play(&room, &mut meter, &mut at, 100).rms, 0.0);
+
+        // A syllable lands on top of the same room: it has to read as speech,
+        // with its own pitch, even though the room is still there underneath.
+        let mut mixed: Vec<f32> = room[at.saturating_sub(48_000)..].to_vec();
+        let voice = tone(48_000.0, 180.0, 0.25, 0.35);
+        for (index, sample) in voice.iter().enumerate() {
+            if let Some(room) = mixed.get_mut(index) {
+                *room += sample;
+            } else {
+                mixed.push(*sample);
+            }
+        }
+        let mut spoken = 0;
+        let frame = play(&mixed, &mut meter, &mut spoken, 21);
+        assert!(
+            frame.rms > 0.5,
+            "a voice over its own room read {} of full scale",
+            frame.rms
+        );
+        assert!(frame.is_speaking);
+        assert!(
+            frame.bands.iter().any(|band| *band > 0.8),
+            "no band lit up for the voice: {:?}",
+            frame.bands
+        );
+        assert!(
+            (frame.pitch - 180.0).abs() < 10.0,
+            "the voice's pitch read {} Hz",
+            frame.pitch
+        );
+    }
+
+    #[test]
+    fn a_voice_reports_its_pitch_and_noise_reports_none() {
+        for hz in [110.0, 220.0, 330.0] {
+            // A capture opens on the room before the voice: one tenth of a
+            // second of it is enough for a floor to measure against.
+            let mut samples = vec![0.0f32; 4_800];
+            samples.extend(tone(48_000.0, hz, 0.3, 0.4));
+            let mut meter = Meter::new(48_000.0, 1);
+            let mut at = 0;
+            let frame = play(&samples, &mut meter, &mut at, 26);
+            assert!(frame.rms > 0.5, "{hz} Hz did not register");
+            assert!(
+                (frame.pitch - hz).abs() < hz * 0.05,
+                "{hz} Hz read {} Hz",
+                frame.pitch
+            );
+        }
+
+        // Hiss is not periodic, so it has no fundamental to report — and after a
+        // window of it, it is the floor.
+        let room = hiss(48_000.0, 0.02, 2.0, 3);
+        let mut meter = Meter::new(48_000.0, 1);
+        let mut at = 0;
+        let frame = play(&room, &mut meter, &mut at, 110);
+        assert_eq!(frame.pitch, 0.0, "noise claimed {} Hz", frame.pitch);
+        assert_eq!(frame.rms, 0.0);
+    }
+
+    #[test]
+    fn a_silence_reports_no_pitch() {
+        let mut meter = Meter::new(48_000.0, 1);
+        let quiet = vec![0.0f32; 9_600];
+        let mut at = 0;
+        let frame = play(&quiet, &mut meter, &mut at, 4);
+        assert_eq!(frame.pitch, 0.0);
+        assert_eq!(frame.rms, 0.0);
+    }
+
     #[test]
     fn folding_no_new_audio_leaves_the_reading_alone() {
+        let mut samples = vec![0.0f32; 4_800];
+        samples.extend(tone(48_000.0, 300.0, 0.4, 0.2));
         let mut meter = Meter::new(48_000.0, 1);
-        let samples = tone(48_000.0, 300.0, 0.4, 0.2);
-        meter.fold(&samples, 0, samples.len());
+        meter.fold(&samples, 0, 4_800);
+        assert_eq!(meter.frame().rms, 0.0);
+        meter.fold(&samples, 4_800, samples.len());
         let first = meter.frame().rms;
         meter.fold(&samples, samples.len(), samples.len());
         let second = meter.frame().rms;

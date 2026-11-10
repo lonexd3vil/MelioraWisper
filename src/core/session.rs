@@ -188,6 +188,10 @@ impl ExtensionSession {
                         .get("isSpeaking")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    // The desktop's own meter does not report a fundamental; a
+                    // frame without one is unvoiced as far as the pill is
+                    // concerned, and the row keeps its spectral colour.
+                    pitch: payload.get("pitch").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 }));
             }
             "transcriptInterim" => {
