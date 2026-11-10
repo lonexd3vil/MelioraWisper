@@ -16,12 +16,13 @@ pub const DOUBLE_PRESS_MS: u64 = 260;
 
 /// A stop that never produces a transcript would leave the pill recording
 /// forever. After this long the turn gives up and says so.
-pub const FINAL_TIMEOUT_MS: u64 = 8_000;
+pub const FINAL_TIMEOUT_MS: u64 = 20_000;
 
 use crate::core::bridge::Bridge;
 use crate::core::dictionary::Dictionary;
 use crate::core::inserter::{plan_insert, refusal_message, InsertPlan};
 use crate::core::polish::{apply_dictionary, dictionary_hint, polish_system};
+use crate::core::recorder::LocalRecorder;
 use crate::core::snippets::Snippets;
 use crate::core::{DictationEvent, EventSink, UiEvent};
 
@@ -50,6 +51,7 @@ pub struct DictationManager {
     /// The app that was focused when the turn started. Looking it up at
     /// paste time would name Wisper itself after a click on the pill.
     target: Mutex<String>,
+    recorder: LocalRecorder,
 }
 
 impl DictationManager {
@@ -64,6 +66,7 @@ impl DictationManager {
             hands_free: Mutex::new(false),
             stop_epoch: Mutex::new(0),
             target: Mutex::new(String::new()),
+            recorder: LocalRecorder::new(),
         }
     }
 
@@ -85,11 +88,7 @@ impl DictationManager {
         (self.sink)(UiEvent::Dictation(DictationEvent::Listening));
         let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let result = Bridge::connect(&this.data_root).and_then(|bridge| {
-                bridge.voice_command("startVoice").map(|_| ())?;
-                check_serving_while_refused(&bridge);
-                Ok(())
-            });
+            let result = this.recorder.start();
             if let Err(error) = result {
                 // The mic never opened, so the turn is over — not listening.
                 // Leaving the phase alone parks the pill in its recording
@@ -98,7 +97,7 @@ impl DictationManager {
                     *this.phase.lock().unwrap() = TurnPhase::Idle;
                     this.set_hands_free(false);
                     (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                        message: error.message(),
+                        message: error,
                     }));
                 }
             }
@@ -125,20 +124,37 @@ impl DictationManager {
 
     /// Hotkey released: stop the mic. The committed line arrives on the socket
     /// and `on_final` runs the rest.
-    pub fn stop(&self) {
-        let data_root = self.data_root.clone();
+    pub fn stop(self: &Arc<Self>) {
+        let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let _ = Bridge::connect(&data_root)
-                .and_then(|bridge| bridge.voice_command("stopVoice").map(|_| ()));
+            let wav = match this.recorder.stop() {
+                Ok(wav) => wav,
+                Err(error) => {
+                    *this.phase.lock().unwrap() = TurnPhase::Idle;
+                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed { message: error }));
+                    return;
+                }
+            };
+            let result = Bridge::connect(&this.data_root)
+                .and_then(|bridge| bridge.transcribe(&wav));
+            match result {
+                Ok(text) => this.on_final(text, this.target()),
+                Err(error) => {
+                    *this.phase.lock().unwrap() = TurnPhase::Idle;
+                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                        message: error.message(),
+                    }));
+                }
+            }
         });
     }
 
-    pub fn cancel(&self) {
+    pub fn cancel(self: &Arc<Self>) {
         self.next_generation();
         self.bump_epoch();
         self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
-        self.stop();
+        let _ = self.recorder.stop();
         (self.sink)(UiEvent::Dictation(DictationEvent::Cancelled));
     }
 

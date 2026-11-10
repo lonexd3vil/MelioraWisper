@@ -13,6 +13,7 @@ pub mod history;
 pub mod hotkey;
 pub mod inserter;
 pub mod polish;
+pub mod recorder;
 pub mod session;
 pub mod snippets;
 

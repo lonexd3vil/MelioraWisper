@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 /// The file the desktop writes while entitled.
 pub const DISCOVERY_FILE: &str = "meliora-extensions.json";
@@ -518,6 +519,22 @@ impl Bridge {
             Some(&json!({ "name": name })),
             STATUS_TIMEOUT,
         )
+    }
+
+    /// `GET /v1/voice/status`: the desktop's own session, including the OS's
+    /// `POST /v1/extensions/transcribe` with a finished 16 kHz mono WAV.
+    pub fn transcribe(&self, wav: &[u8]) -> Result<String, BridgeError> {
+        let value = self.request(
+            reqwest::Method::POST,
+            "/v1/extensions/transcribe",
+            Some(&json!({ "audio_base64": STANDARD.encode(wav) })),
+            CHAT_TIMEOUT,
+        )?;
+        value
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| BridgeError::Malformed("the transcription response has no text".into()))
     }
 
     /// `GET /v1/voice/status`: the desktop's own session, including the OS's
