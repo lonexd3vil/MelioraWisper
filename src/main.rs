@@ -201,6 +201,9 @@ fn main() {
                         }
                         UiEvent::Shell(ShellEvent::HotkeysChanged) => {
                             let states = host::states();
+                            if let Some(primary) = states.first() {
+                                host::retitle_tray(&primary.label);
+                            }
                             let _ = view.update(cx, |view, cx| view.set_hotkeys(states, cx));
                         }
                         other => {

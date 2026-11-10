@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::core::hotkey::{self, HotkeyState};
 use crate::core::{EventSink, ShellEvent, UiEvent};
@@ -22,6 +22,23 @@ static CURRENT: Mutex<Vec<HotKey>> = Mutex::new(Vec::new());
 /// What the last registration actually did, for the pill and for Settings.
 static HOTKEYS: Mutex<Vec<HotkeyState>> = Mutex::new(Vec::new());
 static RECEIVER: Once = Once::new();
+
+thread_local! {
+    /// The menu-bar item, kept alive and reachable. `mem::forget` kept it alive
+    /// but unreachable, so a rebind left the tooltip naming the chord from
+    /// launch. Both the install and the retitle run on the main thread.
+    static TRAY: std::cell::RefCell<Option<TrayIcon>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Rename the menu-bar tooltip after a chord change.
+pub fn retitle_tray(hotkey_label: &str) {
+    TRAY.with(|slot| {
+        if let Some(tray) = slot.borrow().as_ref() {
+            let _ = tray.set_tooltip(Some(format!("MelioraWisper — {hotkey_label}")));
+        }
+    });
+}
 
 fn receiver(events: EventSink) {
     RECEIVER.call_once(move || {
@@ -206,7 +223,7 @@ pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
         })
         .ok();
 
-    std::mem::forget(tray);
+    TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
     true
 }
 
