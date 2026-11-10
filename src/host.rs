@@ -971,9 +971,18 @@ fn capsule(x: f32, y: f32, x1: f32, y1: f32, x2: f32, y2: f32, radius: f32) -> b
 /// over the dictation. An honest sentence names whichever step failed; a
 /// failed keystroke still leaves the dictation on the clipboard for a manual
 /// paste.
-pub fn insert_text(text: &str) -> Result<Option<String>, String> {
+///
+/// [deliver] is whether the target app actually came forward. With it false the
+/// text is still copied and kept in the history — the person can paste it
+/// themselves — but no keystroke is sent, because a keystroke with the wrong
+/// window focused types the dictation into someone else's document, which is
+/// worse than not pasting at all.
+pub fn insert_text(text: &str, deliver: bool) -> Result<Option<String>, String> {
     let saved = read_clipboard();
     write_clipboard(text).map_err(|e| format!("Wisper could not copy the dictation: {e}"))?;
+    if !deliver {
+        return Ok(saved);
+    }
     // Give the clipboard a beat to settle before the keystroke lands.
     std::thread::sleep(Duration::from_millis(60));
     send_paste().map_err(|error| {
@@ -1125,15 +1134,19 @@ mod macos_key {
     }
 }
 
-/// Wait, briefly, for [app] to become the frontmost app.
+/// Wait, briefly, for [app] to become the frontmost app, and say whether it
+/// did.
 ///
 /// A click on ✓ hands focus to the pill before the paste keystroke is sent, and
 /// the hand-back has to actually land before the keystroke goes out: otherwise
 /// the paste rides focus that has not arrived yet and lands in the pill, or
 /// nowhere the person meant, while the clipboard already holds the dictation.
-/// The bound keeps a slow app from holding a finished turn hostage; an empty
-/// or self-referencing name is the "nothing to wait for" case and returns at
-/// once.
+///
+/// Running out of time is **not** success. It used to be: the wait reported
+/// true whether the target arrived or the clock expired, so a keystroke aimed
+/// at an app that never came forward was sent anyway, into whatever had the
+/// focus. An empty or self-referencing name is the "nothing to wait for" case
+/// and still returns at once.
 pub fn await_frontmost(app: &str, timeout_ms: u64) -> bool {
     let needle = app.trim().to_ascii_lowercase();
     if needle.is_empty() || needle.contains("wisper") {
@@ -1142,7 +1155,7 @@ pub fn await_frontmost(app: &str, timeout_ms: u64) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         if std::time::Instant::now() >= deadline {
-            return true;
+            return false;
         }
         let frontmost = frontmost_app().to_ascii_lowercase();
         if frontmost.contains(&needle) {
@@ -1150,6 +1163,26 @@ pub fn await_frontmost(app: &str, timeout_ms: u64) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Bring [app] forward and wait for it, asking twice.
+///
+/// One activation can lose a race — with a window closing, a sheet being
+/// dismissed, or another activation landing after ours — and a second ask
+/// usually wins. Two bounded attempts keep a target that is not coming back
+/// from holding a finished turn hostage; the answer tells the caller whether
+/// the keystroke would land where the words came from.
+pub fn bring_forward(app: &str, timeout_ms: u64) -> bool {
+    if app.trim().is_empty() || app.to_ascii_lowercase().contains("wisper") {
+        return true;
+    }
+    for _ in 0..2 {
+        activate_app(app);
+        if await_frontmost(app, timeout_ms) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The frontmost app name, for per-app style. Best-effort: empty when the OS
@@ -1198,6 +1231,20 @@ mod tests {
         assert!(glyph_sample(0.5, 0.72));
         assert!(!glyph_sample(0.05, 0.05));
         assert!(!glyph_sample(0.95, 0.05));
+    }
+
+    /// A wait that runs out has to say so: the caller sends no keystroke on a
+    /// false, because pasting into the wrong window is worse than not pasting.
+    /// The query is a real `System Events` call, which is safe to make (it only
+    /// reads the frontmost app's name) and is the only honest way to test this.
+    #[test]
+    fn a_wait_that_never_arrives_reports_false() {
+        let started = std::time::Instant::now();
+        assert!(!await_frontmost("MelioraNoSuchAppZzz", 150));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Nothing to wait for is not a failure.
+        assert!(await_frontmost("", 150));
+        assert!(await_frontmost("MelioraWisper", 150));
     }
 
     /// The paste keystroke is built on the paste worker, which is where the
