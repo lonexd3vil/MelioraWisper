@@ -1,8 +1,8 @@
 # Threat model — MelioraWisper
 
 Status: **scaffold, pre-paid-gate**. Wisper is a dictate-anywhere extension:
-it borrows the desktop's microphone, transcription and Brain, polishes the
-words, and pastes them into whatever app has focus. What it is *not* yet is
+it records on this Mac, borrows the desktop's transcription and Brain, polishes
+the words, and pastes them into whatever app has focus. What it is *not* yet is
 a paid surface, because the desktop's extension server is gated by an account
 lease and Wisper honours that gate rather than enforcing it.
 
@@ -14,8 +14,8 @@ the companion's
 and the desktop's own
 [`THREAT-MODEL.md`](../desktop%20application/THREAT-MODEL.md).
 Where they disagree, the desktop document wins: it owns the server, the
-token, the lease and the microphone. Wisper owns a pill, a clipboard dance,
-a dictionary and a history file.
+token and the lease. Wisper owns the microphone stream, a pill, a clipboard
+dance, a dictionary and a history file.
 
 Read the desktop document's rule first, because everything here inherits it:
 
@@ -259,30 +259,31 @@ explicit gesture, with no tool behind it.
 
 ### 2.5 The microphone path
 
-Wisper holds the desktop's voice socket for its whole lifetime and asks the
-desktop to open/close the mic. It never opens its own.
+Wisper opens this Mac's input stream for the duration of a turn, keeps the WAV
+in memory, and posts it to the desktop's transcribe route. It does not ask the
+desktop to open or close a microphone.
 
 **How it works**
 
 - The token in `ws://127.0.0.1:PORT/v1/voice/events?token=…` lands in logs
   or a proxy that logs URLs.
-- The pill says idle while the socket still streams, or keeps the session
-  open after the pill hides — a closed pill with a live mic is a state
-  nothing on screen can undo.
+- A capture left running after the pill hides is a microphone no on-screen
+  control can stop.
+- The finished WAV crosses the loopback route and could be retained by a
+  modified desktop.
 - Interim text renders into a surface that outlives the session.
 
 **What we do**
 
-- **The mic indicator is truthful.** Mint dot + moving bars while the
-  desktop streams; grey when it does not. Driven by frames, not optimism.
+- **The mic indicator is truthful.** Mint dot + moving bars while the local
+  capture is live; grey when it is not. Driven by frames, not optimism.
 - **Query-string tokens never reach a log line.** The contract forces the
   query form for sockets; error builders redact the URL first.
 - **No transcript persistence beyond history.** History is the visible,
   capped (200), clearable list — not a hidden default. Interim lines are
   never written to disk.
-- **Cancel stops the desktop session.** `Esc` sends `stopVoice`; hiding the
-  pill does not leave the mic warm unless the user asked for a standing
-  session (not implemented — and therefore not a state).
+- **Cancel stops the capture.** `Esc` closes the local stream; hiding the pill
+  does not leave the microphone warm.
 
 **What remains**: a same-user process can open its own socket with the
 lockfile token. The desktop's token model is a same-user capability, as its
