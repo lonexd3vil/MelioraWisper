@@ -389,12 +389,15 @@ impl WisperApp {
         cx.notify();
     }
 
-    /// The frontmost app, recorded when a turn starts — off the UI thread,
-    /// because the lookup shells out to the OS. Without it a click on the
-    /// pill would name Wisper itself as the paste target.
+    /// The frontmost app, recorded when a turn starts. Without it a click on
+    /// the pill would name Wisper itself as the paste target.
+    ///
+    /// This reads AppKit on the main thread — microseconds — instead of
+    /// spawning `osascript` on a worker (213 ms, and still running when a very
+    /// short turn ended, which left the paste target unnamed).
     fn record_target(&self) {
-        let manager = self.core.dictation.clone();
-        std::thread::spawn(move || manager.set_target(crate::host::frontmost_app()));
+        crate::host::refresh_frontmost();
+        self.core.dictation.set_target(crate::host::frontmost_app());
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
@@ -1229,6 +1232,10 @@ impl Render for WisperApp {
                     .timer(Duration::from_millis(50))
                     .await;
                 let crossed = this.update_in(cx, |this, window, cx| {
+                    // The paste's focus wait reads the frontmost app every few
+                    // milliseconds; on the main thread it is a property read
+                    // instead of a process per poll.
+                    crate::host::refresh_frontmost();
                     // A pill that follows the eyes: when the pointer moves to
                     // another display the notch goes with it, before hover is
                     // measured against the old frame. A display crossing is also
