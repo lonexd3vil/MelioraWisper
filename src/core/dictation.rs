@@ -131,12 +131,14 @@ impl DictationManager {
                 Ok(wav) => wav,
                 Err(error) => {
                     *this.phase.lock().unwrap() = TurnPhase::Idle;
-                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed { message: error }));
+                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                        message: error,
+                    }));
                     return;
                 }
             };
-            let result = Bridge::connect(&this.data_root)
-                .and_then(|bridge| bridge.transcribe(&wav));
+            let result =
+                Bridge::connect(&this.data_root).and_then(|bridge| bridge.transcribe(&wav));
             match result {
                 Ok(text) => this.on_final(text, this.target()),
                 Err(error) => {
