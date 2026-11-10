@@ -17,7 +17,14 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+use crate::core::LevelFrame;
+
 const TARGET_RATE: u32 = 16_000;
+
+/// How much captured speech a meter frame averages over. Long enough to ride
+/// out a quiet preamble, short enough that a reply-sized window still shows the
+/// person's current words rather than an old take.
+pub const METER_SECONDS: u32 = 5;
 
 /// A finished dictation is transcribed in fixed-length chunks while the mic is
 /// open, so a long take never has to fit one finished-file request that outlives
@@ -154,6 +161,60 @@ impl LocalRecorder {
             active.channels,
             active.rate,
         ))
+    }
+
+    /// The pill's meter frame for the last [seconds] of capture, from the
+    /// samples this recorder owns.
+    ///
+    /// The pill's waveform is motion, and a motion source has to exist: the
+    /// frames a dictation client takes from a desktop come over the event
+    /// socket, and a desktop that is not running its own voice session while
+    /// an extension owns the microphone pushes flat levels — the wave then
+    /// reads as a still image no matter how loud the person is. The samples
+    /// this recorder holds are the same ones the transcript is cut from, so
+    /// the pill meters what was actually said rather than what the desktop
+    /// remembered.
+    pub fn meter(&self, seconds: u32) -> Option<LevelFrame> {
+        let held = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let active = held.as_ref()?;
+        let channels = active.channels.max(1);
+        let window = (active.rate as usize)
+            .saturating_mul(seconds.max(1) as usize)
+            .saturating_mul(channels);
+        let samples = active.samples.lock().ok()?;
+        let start = samples.len().saturating_sub(window);
+        let slice = &samples[start..];
+        let mono: Vec<f32> = if channels <= 1 {
+            slice.to_vec()
+        } else {
+            slice
+                .chunks(channels)
+                .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+                .collect()
+        };
+        let count = mono.len().max(1);
+        let mut band_sums = [0.0f32; 5];
+        for (index, sample) in mono.iter().enumerate() {
+            let value = sample.clamp(-1.0, 1.0);
+            band_sums[(index * 5) / count] += value * value;
+        }
+        let mut bands = [0.0f32; 5];
+        for (band, sum) in band_sums.iter().enumerate() {
+            let begin = (count * band) / 5;
+            let end = (count * (band + 1)) / 5;
+            let len = (end.max(begin)).saturating_sub(begin).max(1) as f32;
+            bands[band] = ((*sum) / len).sqrt();
+        }
+        let sum_squares = band_sums.iter().sum::<f32>();
+        let rms = (sum_squares / count as f32).sqrt();
+        Some(LevelFrame {
+            rms,
+            bands,
+            is_speaking: rms > 0.001,
+        })
     }
 
     /// How many samples have arrived: the caller uses the delta to decide
