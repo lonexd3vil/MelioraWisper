@@ -52,7 +52,7 @@ use crate::ui::settings::{SettingsApp, Tab};
 /// just the empty space inside it.
 pub const REST: (f32, f32) = (64., 18.);
 pub const HOVER: (f32, f32) = (100., 32.);
-pub const LIVE: (f32, f32) = (168., 38.);
+pub const LIVE: (f32, f32) = (208., 40.);
 /// A notice gets three lines: the desktop's refusal sentences are long, and a
 /// notch that truncates them mid-word is not an honest status.
 pub const NOTICE: (f32, f32) = (232., 52.);
@@ -104,32 +104,51 @@ pub fn pill_top(display_bottom: Pixels, dock: Pixels) -> Pixels {
     display_bottom - dock - px(GAP_ABOVE_DOCK) - px(WINDOW_H)
 }
 
-/// The waveform with no audio behind it: a still arc, tallest in the middle.
-///
-/// It is held as bar levels rather than heights so a silence can be *eased*
-/// into it like any other target, instead of snapping from a decaying row to a
-/// frozen one.
-const RESTING: [f32; 9] = [0.14, 0.33, 0.57, 0.81, 1.0, 0.81, 0.57, 0.33, 0.14];
+/// The waveform as a tape: one column for every slice of time, the newest at
+/// the right edge and the oldest sliding out of the left. A column is a bar plus
+/// the gap after it, so the row travels at a fixed pitch whatever the bars do —
+/// which is the one thing a row of level bars cannot do, and the reason a
+/// dictation pill usually reads as a bar chart rather than a waveform.
+const WAVE_BAR: f32 = 3.;
+const WAVE_PITCH: f32 = 4.;
+/// How many columns fit, and the one extra that is always emerging past the
+/// right edge: the tape is drawn a whole column wider than its window, so a new
+/// reading can arrive without leaving a hole at the end of the row.
+const WAVE_VISIBLE: usize = 24;
+const WAVE_COLUMNS: usize = WAVE_VISIBLE + 1;
+const WAVE_VIEW: f32 = WAVE_PITCH * WAVE_VISIBLE as f32;
+/// The dot left of the tape that says the microphone is open, and the gap it
+/// keeps from the row.
+const WAVE_DOT: f32 = 4.;
+const WAVE_GAP: f32 = 4.;
 
 /// The column each bar is drawn in. A bar is mirrored about that column's
 /// middle line — it grows equally up and down, the way a waveform does — and
-/// the space above and below is what a peak cap needs.
-const WAVE_COLUMN: f32 = 26.;
+/// the space above and below is what a contour mark needs.
+const WAVE_COLUMN: f32 = 30.;
 /// The shortest bar, and how much height full scale adds to it. The mirroring
-/// and the caps both read from these, so a tall voice still leaves the column
-/// its cap room.
+/// and the contour marks both read from these, so a tall voice still leaves the
+/// column its cap room.
 const BAR_MIN: f32 = 3.;
-const BAR_SPAN: f32 = 13.;
+const BAR_SPAN: f32 = 15.;
 const CAP_HEIGHT: f32 = 1.5;
 const CAP_GAP: f32 = 1.6;
-/// How long a peak cap stays put after a bar falls under it, then how fast it
-/// falls once the hold expires.
-const PEAK_HOLD_SECONDS: f32 = 0.45;
-const PEAK_FALL_SECONDS: f32 = 0.55;
+/// How often the tape takes a reading: fast enough that a syllable is a shape
+/// rather than a single column, slow enough that the row travels instead of
+/// flickering at the frame rate.
+const SLICE_SECONDS: f32 = 0.055;
+/// How long a silence has to last before the row settles into its resting arc,
+/// and how long that settle takes. Longer than the gaps inside a sentence, so a
+/// comma never swaps the tape out; short enough to still read as a pause.
+const IDLE_AFTER: Duration = Duration::from_millis(700);
+const IDLE_SECONDS: f32 = 0.25;
 
 const INK: u32 = 0xf1f2f7;
 const INK_3: u32 = 0x858994;
 const MINT: u32 = 0x8fe3c6;
+const MINT_DEEP: u32 = 0x2c6d58;
+const MINT_LIGHT: u32 = 0x8fe8cc;
+const MINT_PALE: u32 = 0xf2fffa;
 const RED: u32 = 0xff9a9a;
 
 /// The card: near-black glass, with a 1pt rim as its only edge.
@@ -174,6 +193,14 @@ impl Feature {
     }
 }
 
+/// One column of the tape: how loud the microphone was in that slice, and where
+/// that sound sat in the spectrum, kept so the row can be coloured.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Slice {
+    level: f32,
+    band: f32,
+}
+
 struct Notice {
     text: String,
     bad: bool,
@@ -208,14 +235,19 @@ pub struct WisperApp {
     levels: [f32; 5],
     rms: f32,
     is_speaking: bool,
-    /// The nine bar levels as drawn, eased toward the meter's shape every
-    /// frame, and the peak each bar has reached, with the hold left on it.
-    bars: [f32; 9],
-    peaks: [f32; 9],
-    peak_holds: [f32; 9],
-    /// When the bars last advanced, and the processing pulse's phase.
+    /// The tape: the last second of readings, oldest first. The last entry is
+    /// the live edge, eased toward the meter every frame until its slice is
+    /// pushed in behind it.
+    tape: [Slice; WAVE_COLUMNS],
+    /// How far into the current slice the row has travelled, in seconds, so the
+    /// tape glides between readings instead of stepping by a whole column.
+    slice: f32,
+    /// When the row last advanced, and the phase its idle motion runs on.
     bars_at: Option<Instant>,
     pulse: f32,
+    /// 0 while the tape is live, 1 when the row is the resting arc. Eased, so a
+    /// silence settles into the arc instead of swapping one waveform for another.
+    idle: f32,
     /// When a meter frame with audio behind it last arrived. A live turn's
     /// meter is the only source it has, and a pause in the words is the absence
     /// of those frames rather than a flat one from somewhere else.
@@ -266,11 +298,11 @@ impl WisperApp {
             levels: [0.0; 5],
             rms: 0.0,
             is_speaking: false,
-            bars: RESTING,
-            peaks: [0.0; 9],
-            peak_holds: [0.0; 9],
+            tape: resting_tape(),
+            slice: 0.0,
             bars_at: None,
             pulse: 0.0,
+            idle: 1.0,
             heard_at: None,
             hands_free: false,
             hovering: false,
@@ -740,7 +772,7 @@ impl WisperApp {
                 // dictation never moved the waveform at all, which is a waveform
                 // that does not answer a microphone. Only the empty frames are
                 // dropped now, and the turn's own pauses are timed by
-                // `advance_bars`, which already owns the animation clock.
+                // `advance_wave`, which already owns the animation clock.
                 let listening = self.core.dictation.phase() == TurnPhase::Listening;
                 let empty = frame.rms <= 0.001 && frame.bands.iter().all(|band| *band <= 0.001);
                 if listening && empty {
@@ -766,11 +798,12 @@ impl WisperApp {
                 self.polished.clear();
                 self.pasted = false;
                 self.notice = None;
-                // A new turn starts with no history: a peak cap held over from
-                // the last dictation would claim a loudness this one has not
-                // reached yet.
-                self.peaks = [0.0; 9];
-                self.peak_holds = [0.0; 9];
+                // A new turn starts with no history: a tape left over from the
+                // last dictation would claim a second of audio this one has not
+                // heard yet.
+                self.tape = resting_tape();
+                self.slice = 0.0;
+                self.idle = 1.0;
             }
             UiEvent::Dictation(DictationEvent::HandsFree { on }) => {
                 self.hands_free = on;
@@ -909,14 +942,14 @@ impl WisperApp {
             .into_any_element()
     }
 
-    /// Advance the waveform's own motion: one eased step per frame.
+    /// Advance the waveform's own motion by one frame.
     ///
-    /// The meter hands over samples, not motion: a bar set straight from each
-    /// sample steps through the last sixty readings, and a bar eased toward them
-    /// moves. The easing has the same asymmetry the meter itself has — quick up,
-    /// slow down — so a syllable lands and a pause decays, and a silence settles
-    /// into the resting arc instead of collapsing to a dotted line.
-    fn advance_bars(&mut self) {
+    /// Two clocks run here. The tape takes a reading every SLICE_SECONDS and
+    /// keeps it, and the live edge is eased toward the meter every frame so a
+    /// 60 Hz sample does not flicker a three-point bar. The idle factor eases
+    /// toward 1 whenever the microphone has been quiet long enough, which is
+    /// what turns history back into the resting arc without a jump.
+    fn advance_wave(&mut self) {
         let now = Instant::now();
         let elapsed = self
             .bars_at
@@ -928,62 +961,93 @@ impl WisperApp {
 
         let listening = self.core.dictation.phase() == TurnPhase::Listening;
         // A live turn's meter is its own capture, so the gaps between words are
-        // the absence of frames rather than a flat one. Holding the shape for a
-        // moment keeps a comma from flickering the arc back in.
+        // the absence of frames rather than a flat one. A pause inside a
+        // sentence must not swap the tape out, so the idle clock waits longer
+        // than any comma.
         let silent = if listening {
-            !self
-                .heard_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(140))
+            !self.heard_at.is_some_and(|at| at.elapsed() < IDLE_AFTER)
         } else {
-            self.rms <= 0.001 && self.levels.iter().all(|level| *level <= 0.001)
+            true
         };
-        let targets = wave_targets(&self.levels, self.rms, silent);
-        for (index, target) in targets.into_iter().enumerate() {
-            let bar = &mut self.bars[index];
-            let tau = if target > *bar { 0.045 } else { 0.16 };
-            let step = 1.0 - (-elapsed / tau).exp();
-            *bar += (target - *bar) * step;
-            let (peak, hold) = hold_peak(self.peaks[index], self.peak_holds[index], *bar, elapsed);
-            self.peaks[index] = peak;
-            self.peak_holds[index] = hold;
+        let step = 1.0 - (-elapsed / IDLE_SECONDS).exp();
+        self.idle += (if silent { 1.0 } else { 0.0 } - self.idle) * step;
+
+        // The newest column is the microphone now, eased just enough that the
+        // edge reads as a level rather than as noise.
+        let reading = reading(&self.levels, self.rms);
+        let live = {
+            let edge = self.tape.last_mut().expect("the tape is never empty");
+            let step = 1.0 - (-elapsed / 0.045).exp();
+            edge.level = (edge.level + (reading.level - edge.level) * step).clamp(0.0, 1.0);
+            edge.band = (edge.band + (reading.band - edge.band) * step).clamp(0.0, 1.0);
+            *edge
+        };
+        // A stall on the main thread — a display crossing, a slow frame — must
+        // not push a burst of identical readings that then all scroll past.
+        self.slice = (self.slice + elapsed).min(SLICE_SECONDS * 3.0);
+        while self.slice >= SLICE_SECONDS {
+            self.slice -= SLICE_SECONDS;
+            push_slice(&mut self.tape, live);
         }
     }
 
-    /// Nine mirrored bars, level-shaped, mint, each under a peak cap. With no
-    /// meter frames yet — the desktop is still opening the mic, or its gate is
-    /// closed — the resting arc keeps the pill reading as a waveform instead of
-    /// a row of dots, and the first real level eases it into the live shape.
-    /// While polishing the wave is mid-transcription: a slow breathing pulse
-    /// says "working" rather than freezing into a flat row, and the mic is
-    /// closed so the pulse is the only truthful motion.
+    /// The live row: a tape of the last second of speech, or the resting arc it
+    /// settles into when the microphone has nothing to say.
     ///
-    /// The five bands are sampled at nine positions, so the row is a smooth
-    /// spectrum rather than five heights repeated across it, and the drawn
-    /// levels are eased in `advance_bars` rather than set straight from the
-    /// last frame — a bar copied from a 60 Hz sample reads as a staircase.
+    /// The bars come from the tape rather than from the last meter frame, so the
+    /// row moves because time passes and not because a sample arrived: a held
+    /// vowel travels left under the contour of its own peak instead of standing
+    /// still, which is the difference between a meter and a waveform. The arc is
+    /// blended over the tape by `idle`, so a silence settles instead of swapping
+    /// one waveform for another; while the desktop is working on the words a
+    /// light runs through the arc, because the mic is closed then and the arc is
+    /// the only truthful motion it has.
     fn waveform(&self, polishing: bool) -> AnyElement {
-        let bars: Vec<AnyElement> = if polishing {
-            let height = 5.0 + 3.0 * self.pulse.sin();
-            (0..self.bars.len()).map(|_| pulse_bar(height)).collect()
+        let columns: Vec<AnyElement> = wave_columns(&self.tape, self.idle, self.pulse, polishing)
+            .into_iter()
+            .map(column_element)
+            .collect();
+        let rest = if polishing {
+            1.0
         } else {
-            self.bars
-                .iter()
-                .zip(self.peaks)
-                .map(|(bar, peak)| live_bar(bar.clamp(0.0, 1.0), peak.clamp(0.0, 1.0)))
-                .collect()
+            self.idle.clamp(0.0, 1.0)
         };
+        let offset = scroll_offset(self.slice, rest);
+        let speaking = self.is_speaking || self.hands_free;
         div()
             .flex()
             .items_center()
-            .gap(px(3.))
-            .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(rgba(
-                if self.is_speaking || self.hands_free {
-                    (MINT << 8) | 0xff
-                } else {
-                    (INK_3 << 8) | 0xff
-                },
-            )))
-            .children(bars)
+            .gap(px(WAVE_GAP))
+            .child(
+                div()
+                    .w(px(WAVE_DOT))
+                    .h(px(WAVE_DOT))
+                    .rounded_full()
+                    .bg(rgba(
+                        (if speaking { MINT } else { INK_3 } << 8)
+                            | if speaking { 0xf2 } else { 0xb0 },
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(WAVE_VIEW))
+                    .h(px(WAVE_COLUMN))
+                    .overflow_hidden()
+                    // The row is a column wider than its window and is slid left
+                    // by the fraction of the slice already spent, so a reading
+                    // arrives continuously instead of every 55 ms.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-offset))
+                            .top(px(0.))
+                            .flex()
+                            .items_center()
+                            .gap(px(WAVE_PITCH - WAVE_BAR))
+                            .children(columns),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1082,113 +1146,244 @@ fn cap_top(peak: f32, above: bool) -> f32 {
     }
 }
 
-/// The peak cap and its hold after one frame.
+/// Where in the spectrum a frame sits: 0 at the deepest band, 1 at the
+/// brightest, weighted by how much each band carries. This is the colour of the
+/// row — a vowel glows from the middle of the spectrum, a consonant flashes pale
+/// at the top of it — without drawing a second row of anything.
+fn centroid(levels: &[f32; 5]) -> f32 {
+    let total: f32 = levels.iter().map(|level| level.clamp(0.0, 1.0)).sum();
+    if total <= 0.0005 {
+        return 0.35;
+    }
+    let weighted: f32 = levels
+        .iter()
+        .enumerate()
+        .map(|(index, level)| index as f32 * level.clamp(0.0, 1.0))
+        .sum();
+    (weighted / total / (levels.len() - 1) as f32).clamp(0.0, 1.0)
+}
+
+/// The tape's newest column from one meter frame: how loud, and in what colour.
 ///
-/// A bar that has just risen lifts its cap at once; the cap then sits still for
-/// [PEAK_HOLD_SECONDS] and falls slowly after that. Without the hold a fast
-/// passage leaves nothing readable, and without the fall a single loud syllable
-/// would mark the row for the rest of the turn.
-fn hold_peak(peak: f32, hold: f32, bar: f32, elapsed: f32) -> (f32, f32) {
-    if bar >= peak {
-        return (bar, PEAK_HOLD_SECONDS);
+/// Loudness is the strongest band rather than the mean, so a word that lives in
+/// one band still moves the row; the power curve lifts a quiet voice into view
+/// without inventing level for silence, which is what the resting arc is for.
+fn reading(levels: &[f32; 5], rms: f32) -> Slice {
+    let strongest = levels.iter().copied().fold(0.0, f32::max).clamp(0.0, 1.0);
+    let presence = 0.65 + 0.35 * rms.clamp(0.0, 1.0);
+    Slice {
+        level: (strongest.powf(0.8) * presence).clamp(0.0, 1.0),
+        band: centroid(levels),
     }
-    if hold > 0.0 {
-        return (peak, (hold - elapsed).max(0.0));
-    }
-    let step = 1.0 - (-elapsed / PEAK_FALL_SECONDS).exp();
-    let fell = peak + (bar - peak) * step;
-    (fell.max(bar), 0.0)
 }
 
-/// The mint a bar is filled with: brightest at its top, so the row reads as
-/// lit rather than painted, and dimmer with each level, so a loud syllable
-/// outshines a quiet one without changing hue.
-fn bar_fill(alpha: u32) -> gpui::Background {
-    linear_gradient(
-        180.,
-        linear_color_stop(rgba((0xa9f0d6 << 8) | alpha), 0.),
-        linear_color_stop(rgba((0x4f9e83 << 8) | alpha), 1.),
-    )
+/// The row with no audio behind it: a smooth arc, tallest in the middle.
+fn arc_at(position: f32) -> f32 {
+    // sin(pi) is a hair below zero, and a negative base under a fractional
+    // power is NaN — which is one bar of nothing at the end of the row.
+    let wave = (std::f32::consts::PI * position.clamp(0.0, 1.0))
+        .sin()
+        .clamp(0.0, 1.0);
+    0.12 + 0.88 * wave.powf(1.3)
 }
 
-/// One bar of the live waveform, in its own column: the mirrored bar, and the
-/// peak cap above and below it when the peak still stands clear of the bar.
-fn live_bar(level: f32, peak: f32) -> AnyElement {
+/// How much lift a column of the arc gets: its slow breath, and — while the
+/// desktop is working on the words — a light running from one end of the row to
+/// the other. One travelling light says more about work in progress than the
+/// whole row swelling together, and it costs nothing but a phase.
+fn arc_lift(position: f32, phase: f32, working: bool) -> f32 {
+    let breath = 1.0 + 0.07 * phase.sin();
+    if !working {
+        return breath;
+    }
+    let travel = (phase / std::f32::consts::TAU * 1.6 - 0.3).clamp(0.0, 1.0);
+    let head = (-((position - travel) / 0.16).powi(2)).exp();
+    breath * (0.5 + 0.8 * head)
+}
+
+/// How far the tape has slid left inside its window, in points. A whole slice of
+/// travel is exactly one pitch, so the reset to zero lands on the column just
+/// pushed and the row never jumps; the resting arc does not scroll at all,
+/// because it is not a tape.
+fn scroll_offset(slice: f32, rest: f32) -> f32 {
+    WAVE_PITCH * (slice / SLICE_SECONDS).clamp(0.0, 1.0) * (1.0 - rest.clamp(0.0, 1.0))
+}
+
+/// One reading in, one column out: the whole tape moves left and the newest
+/// reading opens at the right edge.
+fn push_slice(tape: &mut [Slice], live: Slice) {
+    if tape.is_empty() {
+        return;
+    }
+    tape.rotate_left(1);
+    let last = tape.len() - 1;
+    tape[last] = live;
+}
+
+/// One column's loudness, rounded over its neighbours: 0.25, 0.5, 0.25.
+fn tape_level(tape: &[Slice; WAVE_COLUMNS], index: usize) -> f32 {
+    let at = |step: isize| {
+        let index = step.clamp(0, WAVE_COLUMNS as isize - 1) as usize;
+        tape[index].level
+    };
+    let index = index as isize;
+    (0.25 * at(index - 1) + 0.5 * at(index) + 0.25 * at(index + 1)).clamp(0.0, 1.0)
+}
+
+/// The loudness contour: each column's mark is the loudest of itself and the
+/// columns either side, so a peak leaves a line floating above the bars as they
+/// fall away from it — and the line travels with the sound rather than holding a
+/// bar in place for the rest of the turn.
+fn contour_of(tape: &[Slice; WAVE_COLUMNS]) -> [f32; WAVE_COLUMNS] {
+    std::array::from_fn(|index| {
+        let from = index.saturating_sub(1);
+        let to = (index + 1).min(WAVE_COLUMNS - 1);
+        tape[from..=to]
+            .iter()
+            .map(|slice| slice.level)
+            .fold(0.0, f32::max)
+    })
+}
+
+/// A colour between two others, per channel.
+fn mix(from: u32, to: u32, amount: f32) -> u32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let channel = |shift: u32| {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        ((a + (b - a) * amount).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// A tape with nothing on it yet: the arc, so the first frame of a dictation is
+/// the row at rest rather than a row of dots.
+fn resting_tape() -> [Slice; WAVE_COLUMNS] {
+    std::array::from_fn(|index| Slice {
+        level: arc_at(index as f32 / (WAVE_COLUMNS - 1) as f32),
+        band: 0.5,
+    })
+}
+
+/// One column of the row, resolved from the tape: everything the paint needs and
+/// nothing the state has, so the shape can be tested — and driven — without a
+/// window. A row that paints outside its column is a bug no window will report.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Column {
+    top: f32,
+    height: f32,
+    /// The bar's gradient, bright end and deep end, and its alpha.
+    lit: u32,
+    deep: u32,
+    alpha: u32,
+    /// The contour marks above and below it, when its slice ran louder than the
+    /// bar: where they sit, and how bright they are.
+    cap: Option<Caps>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Caps {
+    above: f32,
+    below: f32,
+    alpha: u32,
+}
+
+/// The whole row for one frame: the tape blended into the resting arc by `idle`,
+/// under its own contour, dimmed at both ends of the window.
+///
+/// The bars come from the tape rather than from the last meter frame, so the row
+/// moves because time passes and not because a sample arrived: a held vowel
+/// travels left under the contour of its own peak instead of standing still,
+/// which is the difference between a meter and a waveform. Dimming the ends is
+/// what makes the row read as travelling through the pill rather than stopping
+/// at its edge — a new reading fades up as it moves in from the right.
+fn wave_columns(
+    tape: &[Slice; WAVE_COLUMNS],
+    idle: f32,
+    pulse: f32,
+    polishing: bool,
+) -> Vec<Column> {
+    let rest = if polishing { 1.0 } else { idle.clamp(0.0, 1.0) };
+    let contour = contour_of(tape);
+    (0..WAVE_COLUMNS)
+        .map(|index| {
+            let position = index as f32 / (WAVE_COLUMNS - 1) as f32;
+            let cell = tape[index];
+            let arc = arc_at(position) * arc_lift(position, pulse, polishing);
+            // Smoothed over its neighbours. One column is 55 ms, and a
+            // consonant lands in a single one: drawn straight, the row is a
+            // comb of spikes; rounded as a hill, it is a shape. The contour
+            // below still uses the raw peak, so nothing is hidden by this.
+            let level = (tape_level(tape, index) * (1.0 - rest) + arc * rest).clamp(0.0, 1.0);
+            let peak = (contour[index] * (1.0 - rest) + arc * rest).clamp(0.0, 1.0);
+            let band = (cell.band * (1.0 - rest) + 0.5 * rest).clamp(0.0, 1.0);
+            // The tape fades out towards its oldest end and is brightest at the
+            // live edge, so the row reads as flowing in rather than as a chart
+            // that happens to be moving. The arc, being still, is dimmed at both
+            // ends instead: it has no direction to show.
+            let tail = 0.4 + 0.6 * position;
+            let soft = 0.55 + 0.45 * (std::f32::consts::PI * position).sin();
+            column_of(level, band, peak, tail * (1.0 - rest) + soft * rest)
+        })
+        .collect()
+}
+
+/// One column's geometry and colour: the bar mirrored about the middle line,
+/// filled from the colour of the band it came from, and its contour marks when
+/// the peak still stands clear of the bar. `fade` dims the ends of the window.
+fn column_of(level: f32, band: f32, contour: f32, fade: f32) -> Column {
+    let level = level.clamp(0.0, 1.0);
+    let fade = fade.clamp(0.0, 1.0);
     let (height, top, _) = bar_edges(level);
-    let alpha = 0x77 + (0x55 as f32 * level.clamp(0.0, 1.0)) as u32;
-    let mut column = div().relative().w(px(3.)).h(px(WAVE_COLUMN)).child(
+    Column {
+        top,
+        height,
+        lit: mix(MINT_LIGHT, MINT_PALE, band),
+        deep: mix(MINT_DEEP, MINT_LIGHT, band * 0.85),
+        alpha: ((110.0 + 154.0 * level) * fade).clamp(0.0, 240.0) as u32,
+        cap: (contour > level + 0.12).then(|| Caps {
+            above: cap_top(contour, true),
+            below: cap_top(contour, false),
+            alpha: (112.0 * fade) as u32,
+        }),
+    }
+}
+
+/// One resolved column as a picture: the bar, and its contour marks.
+fn column_element(column: Column) -> AnyElement {
+    let mut cell = div().relative().w(px(WAVE_BAR)).h(px(WAVE_COLUMN)).child(
         div()
             .absolute()
             .left(px(0.))
-            .top(px(top))
-            .w(px(3.))
-            .h(px(height))
-            .rounded(px(1.5))
-            .bg(bar_fill(alpha)),
+            .top(px(column.top))
+            .w(px(WAVE_BAR))
+            .h(px(column.height))
+            .rounded(px(WAVE_BAR / 2.0))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba((column.lit << 8) | column.alpha), 0.),
+                linear_color_stop(rgba((column.deep << 8) | column.alpha), 1.),
+            )),
     );
-    if peak > level + 0.06 {
-        column = column
-            .child(peak_cap(peak, true))
-            .child(peak_cap(peak, false));
+    if let Some(caps) = column.cap {
+        cell = cell
+            .child(cap_mark(caps.above, caps.alpha))
+            .child(cap_mark(caps.below, caps.alpha));
     }
-    column.into_any_element()
+    cell.into_any_element()
 }
 
-/// One peak-hold mark, above the bar or below it.
-fn peak_cap(peak: f32, above: bool) -> AnyElement {
+/// One contour mark, above the bar or below it.
+fn cap_mark(top: f32, alpha: u32) -> AnyElement {
     div()
         .absolute()
         .left(px(0.))
-        .top(px(cap_top(peak, above)))
-        .w(px(3.))
+        .top(px(top))
+        .w(px(WAVE_BAR))
         .h(px(CAP_HEIGHT))
-        .rounded(px(0.75))
-        .bg(rgba((MINT << 8) | 0x99))
+        .rounded(px(CAP_HEIGHT / 2.0))
+        .bg(rgba((MINT << 8) | alpha))
         .into_any_element()
-}
-
-/// One bar of the processing pulse: the same mirrored column, dim, no cap. The
-/// mic is closed while it shows, so it is the only motion the pill has.
-fn pulse_bar(height: f32) -> AnyElement {
-    let height = height.clamp(BAR_MIN, WAVE_COLUMN);
-    div()
-        .relative()
-        .w(px(3.))
-        .h(px(WAVE_COLUMN))
-        .child(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(px((WAVE_COLUMN - height) / 2.0))
-                .w(px(3.))
-                .h(px(height))
-                .rounded(px(1.5))
-                .bg(rgba((MINT << 8) | 0x59)),
-        )
-        .into_any_element()
-}
-
-/// The nine bar targets for one meter reading.
-///
-/// The five bands are sampled at nine positions across the row, so a band that
-/// is loud fills the bars around it instead of repeating the same height five
-/// times; the whole row is then scaled by how loud the frame is overall, so a
-/// quiet word is a short row and a loud one fills the pill. With nothing to
-/// show, the target is the resting arc.
-fn wave_targets(levels: &[f32; 5], rms: f32, silent: bool) -> [f32; 9] {
-    let presence = 0.6 + 0.4 * rms.clamp(0.0, 1.0);
-    std::array::from_fn(|index| {
-        if silent {
-            return RESTING[index];
-        }
-        let position = index as f32 * (levels.len() - 1) as f32 / (RESTING.len() - 1) as f32;
-        let low = position.floor() as usize;
-        let high = (low + 1).min(levels.len() - 1);
-        let blend = position - low as f32;
-        let low_level = levels[low].clamp(0.0, 1.0);
-        let high_level = levels[high].clamp(0.0, 1.0);
-        ((low_level + (high_level - low_level) * blend) * presence).clamp(0.0, 1.0)
-    })
 }
 
 fn short(text: &str) -> String {
@@ -1204,7 +1399,7 @@ impl Render for WisperApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shape = self.shape();
         // The waveform's motion, one eased step for this frame.
-        self.advance_bars();
+        self.advance_wave();
         // A shape change is one movement: the card's size and how far the
         // options are out ease together, so opening and closing never snap.
         let to_expand = match shape {
@@ -1399,46 +1594,193 @@ mod tests {
     }
 
     #[test]
-    fn a_peak_cap_holds_then_falls_to_the_bar() {
-        let (lifted, hold) = hold_peak(0.0, 0.0, 0.8, 0.016);
-        assert_eq!(lifted, 0.8, "a rising bar lifts its cap at once");
-        assert!(hold > 0.0);
-
-        let (held, remaining) = hold_peak(lifted, hold, 0.2, 0.016);
-        assert_eq!(held, lifted, "the cap does not move while it holds");
-        assert!(remaining < hold, "the hold has to run down");
-
-        let (fallen, _) = hold_peak(held, 0.0, 0.2, 0.2);
-        assert!(fallen < held, "the cap never falls once the hold is over");
-        assert!(fallen >= 0.2, "the cap fell under the bar it marks");
-    }
-
-    #[test]
-    fn a_loud_band_fills_the_bars_around_it() {
-        // The third band is the mask of a vowel: the bars over it are the tall
-        // ones, and the ends of the row stay down. Five heights repeated across
-        // nine bars would make every bar of the loud end equal.
-        let mut levels = [0.0; 5];
-        levels[2] = 0.9;
-        let targets = wave_targets(&levels, 0.9, false);
-        let peak = targets.iter().copied().fold(f32::MIN, f32::max);
-        assert_eq!(peak, targets[4], "the loud band is the middle of the row");
-        assert!(targets[3] < targets[4] && targets[5] < targets[4]);
-        assert!(
-            targets[0] <= targets[2] && targets[2] < targets[3] && targets[3] < targets[4],
-            "the row slopes into its peak: {targets:?}"
+    fn the_tape_moves_one_reading_at_a_time() {
+        let mut tape = [Slice::default(); WAVE_COLUMNS];
+        for (index, slot) in tape.iter_mut().enumerate() {
+            slot.level = index as f32 / 100.0;
+        }
+        push_slice(
+            &mut tape,
+            Slice {
+                level: 0.9,
+                band: 0.7,
+            },
         );
-        assert!(peak <= 1.0);
+        assert_eq!(tape[0].level, 0.01, "the oldest reading left the row");
+        assert_eq!(
+            tape[WAVE_COLUMNS - 1].level,
+            0.9,
+            "the newest is at the edge"
+        );
+        assert_eq!(
+            tape[WAVE_COLUMNS - 2].level,
+            (WAVE_COLUMNS - 1) as f32 / 100.0,
+            "the reading that was at the edge is now behind the new one"
+        );
+        let mut empty: [Slice; 0] = [];
+        push_slice(&mut empty, Slice::default());
     }
 
     #[test]
-    fn a_quiet_frame_is_a_short_row_and_a_silence_is_the_arc() {
-        let mut levels = [0.0; 5];
-        levels[2] = 0.9;
-        let loud = wave_targets(&levels, 0.9, false)[4];
-        let quiet = wave_targets(&levels, 0.0, false)[4];
-        assert!(quiet < loud, "{quiet} was not under {loud}");
-        assert_eq!(wave_targets(&[0.0; 5], 0.0, true), RESTING);
+    fn the_row_glides_and_never_jumps() {
+        assert_eq!(scroll_offset(0.0, 0.0), 0.0);
+        let half = scroll_offset(SLICE_SECONDS * 0.5, 0.0);
+        assert!(half > 0.0 && half < WAVE_PITCH, "half a slice is {half}");
+        // A slice of travel is exactly one column, so the reset to zero lands
+        // where the tape already is.
+        assert_eq!(scroll_offset(SLICE_SECONDS, 0.0), WAVE_PITCH);
+        // The resting arc is not a tape, and does not scroll.
+        assert_eq!(scroll_offset(SLICE_SECONDS * 0.5, 1.0), 0.0);
+    }
+
+    #[test]
+    fn the_contour_covers_the_bars_beneath_it() {
+        let mut tape = [Slice::default(); WAVE_COLUMNS];
+        tape[10] = Slice {
+            level: 0.8,
+            band: 0.5,
+        };
+        let contour = contour_of(&tape);
+        for (index, peak) in contour.iter().enumerate().take(12).skip(9) {
+            assert_eq!(*peak, 0.8, "the peak is not covered at {index}");
+        }
+        assert_eq!(contour[8], 0.0, "the contour ends where the sound does");
+        for (index, (peak, slice)) in contour.iter().zip(tape.iter()).enumerate() {
+            assert!(
+                *peak >= slice.level,
+                "the contour dipped under its bar at {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_resting_arc_is_an_arc() {
+        assert!((arc_at(0.5) - 1.0).abs() < 0.001, "the arc has no peak");
+        assert_eq!(arc_at(0.0), arc_at(1.0));
+        assert!(arc_at(0.0) > 0.05, "the ends are dots, not nothing");
+        // Up to the middle, and down again by the same amount.
+        let mut last = 0.0;
+        for step in 0..=10 {
+            let level = arc_at(step as f32 / 20.0);
+            assert!(level >= last, "the arc dips before its peak at {step}");
+            last = level;
+        }
+        for step in 0..=10 {
+            let position = step as f32 / 20.0;
+            assert!(
+                (arc_at(position) - arc_at(1.0 - position)).abs() < 1e-5,
+                "the arc is lopsided at {position}"
+            );
+        }
+        // The tape starts as the arc, not as a row of dots.
+        let tape = resting_tape();
+        assert_eq!(tape[0].level, arc_at(0.0));
+        assert_eq!(tape[WAVE_COLUMNS / 2].level, arc_at(0.5));
+    }
+
+    #[test]
+    fn the_working_light_runs_across_the_row() {
+        let head = |phase: f32| {
+            let mut best = (0.0, 0.0);
+            for step in 0..=40 {
+                let position = step as f32 / 40.0;
+                let lift = arc_lift(position, phase, true);
+                if lift > best.0 {
+                    best = (lift, position);
+                }
+            }
+            best.1
+        };
+        assert!(head(0.0) < 0.2, "the light starts at the left end");
+        assert!(
+            head(std::f32::consts::TAU * 0.5) > 0.4,
+            "and travels across the row"
+        );
+        // Idle, the arc only breathes: every column moves together.
+        assert_eq!(arc_lift(0.2, 0.0, false), arc_lift(0.8, 0.0, false));
+        let breath = arc_lift(0.5, 1.0, false) / arc_lift(0.5, 4.0, false);
+        assert!(
+            breath > 0.8 && breath < 1.25,
+            "breathing moved the row {breath}"
+        );
+    }
+
+    #[test]
+    fn a_frame_is_paler_higher_up_the_spectrum() {
+        let low = reading(&[0.9, 0.0, 0.0, 0.0, 0.0], 0.9);
+        let high = reading(&[0.0, 0.0, 0.0, 0.0, 0.9], 0.9);
+        assert!((low.level - high.level).abs() < 0.001, "same loudness");
+        assert!(low.band < 0.05 && high.band > 0.95, "{low:?} {high:?}");
+        let quiet = reading(&[0.1, 0.0, 0.0, 0.0, 0.0], 0.1);
+        assert!(quiet.level < low.level, "a quiet frame is a short column");
+        assert_eq!(reading(&[0.0; 5], 0.0).level, 0.0, "silence is silence");
+        assert!(
+            reading(&[0.0; 5], 0.0).band.is_finite(),
+            "silence has a colour"
+        );
+    }
+
+    #[test]
+    fn a_mix_stays_between_its_two_colours() {
+        assert_eq!(mix(0x000000, 0xffffff, 0.0), 0x000000);
+        assert_eq!(mix(0x000000, 0xffffff, 1.0), 0xffffff);
+        assert_eq!(mix(0x000000, 0xffffff, 0.5), 0x808080);
+        assert_eq!(mix(0x8fe3c6, 0x8fe3c6, 0.7), 0x8fe3c6);
+        assert_eq!(mix(0xffffff, 0x000000, -2.0), 0xffffff, "amounts clamp");
+    }
+
+    #[test]
+    fn the_row_never_paints_outside_its_column() {
+        // A sweep of tapes, from silence to a full-scale vowel, through the
+        // arc and the working light: nothing may leave the column, go NaN, or
+        // ask for an alpha the colour cannot carry.
+        let mut tape = [Slice::default(); WAVE_COLUMNS];
+        for step in 0..40 {
+            for (index, cell) in tape.iter_mut().enumerate() {
+                let wobble = ((index * 7 + step * 13) % 11) as f32 / 10.0;
+                cell.level = ((step as f32 / 40.0) * wobble).clamp(0.0, 1.0);
+                cell.band = wobble;
+            }
+            for idle in [0.0, 0.5, 1.0] {
+                for polishing in [false, true] {
+                    for phase in [0.0, 1.7, 4.4] {
+                        for column in wave_columns(&tape, idle, phase, polishing) {
+                            assert!(column.top.is_finite() && column.height.is_finite());
+                            assert!(column.top >= 0.0, "bar above the column");
+                            assert!(
+                                column.top + column.height <= WAVE_COLUMN,
+                                "bar below the column"
+                            );
+                            assert!(column.alpha <= 240);
+                            if let Some(caps) = column.cap {
+                                assert!(caps.above >= 0.0, "cap above the column");
+                                assert!(
+                                    caps.below + CAP_HEIGHT <= WAVE_COLUMN,
+                                    "cap below the column"
+                                );
+                                assert!(caps.alpha <= 153);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_row_fits_inside_the_live_pill() {
+        // The tape, its dot, the three gaps, the two round buttons and the
+        // card's padding. The row is clipped by its window, so a tape a point
+        // too wide would lose its newest reading — the end that matters.
+        let row = WAVE_DOT + WAVE_GAP + WAVE_VIEW;
+        let buttons = 24.0 * 2.0;
+        let gaps = 8.0 * 3.0;
+        let padding = 12.0 * 2.0;
+        assert!(
+            row + buttons + gaps + padding <= LIVE.0,
+            "the live row is wider than the pill"
+        );
+        assert!(WAVE_COLUMN + CAP_GAP + CAP_HEIGHT <= LIVE.1);
     }
 
     #[test]
