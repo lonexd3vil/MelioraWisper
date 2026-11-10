@@ -9,7 +9,7 @@ painted card have to agree. They live in `src/ui/mod.rs` (`REST`, `HOVER`,
 | | Pill | Settings |
 |---|---|---|
 | Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
-| Card | 64 × 18 rest · 100 × 32 hover · 168 × 38 recording · 232 × 52 notice | 560 × 620, radius 18 |
+| Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
 | Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
 | Kind | `PopUp` — a floating panel above normal windows | `Normal`, no titlebar, movable |
 
@@ -63,10 +63,11 @@ field beside the pill lands in that field instead of on the pill.
 
 | State | Size | Contents |
 |---|---|---|
-| Rest | 64 × 18 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
-| Hover | 100 × 32 | the same mic plus clock and sliders, which unfurl out of it |
-| Recording | 208 × 40 | state dot, a scrolling tape of the last second, spacer, ✓ and ✕ |
-| Notice | 232 × 52 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
+| Rest | 68 × 20 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
+| Hover | 106 × 34 | the same mic plus clock and sliders, which unfurl out of it |
+| Recording | 220 × 44 | state dot, a scrolling tape of the last second, spacer, ✓ and ✕ |
+| Polishing | 220 × 44 | the same card with the tape folded into a spinning ring |
+| Notice | 244 × 56 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
 Hover is the pointer's own position over the card, read every 50ms. GPUI reports hover only while the window is key, and this non-activating
 panel never is: hover-in arrived, hover-out never did, and the pill stayed open
@@ -85,10 +86,28 @@ fed by this Mac's own microphone. While a turn is live the app meters the sample
 capturing — an RMS with a 12 ms attack and a 180 ms release, plus five
 log-spaced bands from a filter bank — because a desktop that is not running its
 own voice session pushes flat levels, and a waveform has to answer the person
-speaking into it. Levels are mapped in decibels so the first quiet word is
-visible, and the bands are drawn relative to the frame's loudest one so a loud
-voice keeps its shape instead of pinning every column to full. Outside a turn the
-desktop's `voiceLevel` frames drive the same tape.
+speaking into it. Outside a turn the desktop's `voiceLevel` frames drive the same
+tape.
+
+What the row draws is the voice and not the room, because the room is measured
+first. The meter keeps the quietest frame of the last 1.5 s as the noise floor
+and requires a frame to stand 5 dB above it before it is a voice at all; the
+level then maps through an exponential knee (22 dB of range, approached but
+never clamped) so a shout cannot flatten the row and a whisper still has room.
+A floor cannot be dragged up by the voice it measures: it is the window's
+minimum, not a leaky follower, and a window that has not varied by more than
+6 dB while the frame sits on its own floor is noise — a fan, a hiss, a hum — and
+reads exactly 0. Every band is gated the same way against its own floor before
+it joins the shape, so a noisy band cannot light its column.
+
+Each column's colour carries two features. Where the slice sat in the spectrum,
+deep teal for the low bands and near-white mint for the bright ones, and its
+fundamental: the meter reports the voice's pitch from a normalised
+autocorrelation over the last 32 ms (80–400 Hz, parabola-refined, octave-jump
+guarded, held across consonants), and intonation tilts the gradient — a low voice
+fills from a deeper teal, a rising one brightens towards pale mint. Unvoiced
+sound sits in the middle of the tone scale, so a consonant has a colour without
+claiming a note.
 
 A column's height is its slice's loudness rounded over its neighbours — 0.25,
 0.5, 0.25 — because one column is 55 ms and a consonant lands in a single one:
@@ -105,10 +124,15 @@ every 55 ms.
 
 With nothing to show — the mic still opening, or a silence longer than any comma
 — the tape settles into a resting arc that breathes slowly, over 250 ms rather
-than in one frame. While polishing a light runs through that arc from one end to
-the other: the mic is closed then, and the arc is the only truthful motion the
-pill has. The dot left of the row is mint while the microphone reports speech or
-while the turn is hands-free, grey otherwise.
+than in one frame. The dot left of the row is mint while the microphone reports
+speech or while the turn is hands-free, grey otherwise.
+
+When the words are handed off to be polished, the mic is closed and there is no
+signal left to draw, so the arc folds into a loading ring: the tape's own
+columns leave the row, travel onto a circle and shrink to dots, over 220 ms, and
+a single light orbits the ring at about a turn a second. It is the same 27
+columns — none is swapped in — so the fold is one movement out of the arc, and it
+unfolds the same way when a new turn starts.
 
 ## 4. Gestures
 
@@ -186,8 +210,12 @@ for a paste that just landed.
   eased toward the meter every frame so a 60 Hz sample does not flicker a
   three-point bar. The row is slid by the fraction of a slice spent, so motion
   is continuous and a slice of travel is exactly one column — the reset to zero
-  lands where the tape already is. That is the only continuous animation in the
-  app.
+  lands where the tape already is. The fold into the ring runs on a third clock,
+  220 ms of exponential ease out of whatever the row was doing. Everything is
+  geometry resolved once per frame into absolute boxes: no canvas, no image, no
+  per-frame allocation beyond the 27 elements the row already had, and the meter
+  itself costs five biquads, one envelope and one 32 ms autocorrelation per
+  *sample batch*, not per frame.
 - Notices clear themselves after 2.5s.
 
 ## 7. Data boundary
