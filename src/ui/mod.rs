@@ -670,6 +670,14 @@ impl WisperApp {
                 }
             },
             UiEvent::Levels(frame) => {
+                // While a turn owns the microphone, the turn's own meter is
+                // the source the waveform draws from: frames pushed by a
+                // desktop whose voice session is not capturing land here too
+                // and would stomp the turn's animation mid-sentence, which is
+                // the glitch the still-frame wave used to be.
+                if self.core.dictation.phase() == TurnPhase::Listening {
+                    return;
+                }
                 let LevelFrame {
                     rms,
                     bands,
