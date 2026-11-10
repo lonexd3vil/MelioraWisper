@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 /// The file the desktop writes while entitled.
 pub const DISCOVERY_FILE: &str = "meliora-extensions.json";
@@ -511,17 +511,6 @@ impl Bridge {
         health_at(self.info.port, STATUS_TIMEOUT)
     }
 
-    /// One of `startVoice` / `stopVoice` / `toggleMute` / `interruptReply`.
-    pub fn voice_command(&self, name: &str) -> Result<Value, BridgeError> {
-        self.request(
-            reqwest::Method::POST,
-            "/v1/voice/command",
-            Some(&json!({ "name": name })),
-            STATUS_TIMEOUT,
-        )
-    }
-
-    /// `GET /v1/voice/status`: the desktop's own session, including the OS's
     /// `POST /v1/extensions/transcribe` with a finished 16 kHz mono WAV.
     pub fn transcribe(&self, wav: &[u8]) -> Result<String, BridgeError> {
         let value = self.request(
@@ -535,17 +524,6 @@ impl Bridge {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| BridgeError::Malformed("the transcription response has no text".into()))
-    }
-
-    /// `GET /v1/voice/status`: the desktop's own session, including the OS's
-    /// answer about its microphone (`status.micPermission`).
-    pub fn voice_status(&self) -> Result<Value, BridgeError> {
-        self.request(
-            reqwest::Method::GET,
-            "/v1/voice/status",
-            None,
-            STATUS_TIMEOUT,
-        )
     }
 
     /// One non-streaming polish call: `target: brain`, no streaming, one id.
