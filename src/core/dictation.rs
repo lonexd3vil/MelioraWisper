@@ -104,6 +104,7 @@ impl DictationManager {
             if result.is_ok() {
                 this.spawn_partials(generation);
                 this.spawn_chunks(generation);
+                this.spawn_levels(generation);
             }
             if let Err(error) = result {
                 // The mic never opened, so the turn is over — not listening.
@@ -216,6 +217,30 @@ impl DictationManager {
                     this.on_final(text, this.target(), true);
                 }
             }
+        });
+    }
+
+    /// The pill's meter while the turn is live, from the samples this recorder
+    /// owns.
+    ///
+    /// The desktop answers dictation turns through its own voice session and
+    /// pushes `voiceLevel` frames over the socket; a session that is not
+    /// capturing pushes flat levels, and the pill's waveform would read as a
+    /// still image even mid-sentence. The turn's own capture is the source
+    /// that cannot be idle — this loop reads it and hands the frame to the
+    /// same sink the socket frames use, so the pill animates with what was
+    /// actually said. Cadence matches the desktop's ~60Hz meter tick.
+    fn spawn_levels(self: &Arc<Self>, generation: u64) {
+        let this = Arc::clone(self);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(LEVELS_INTERVAL);
+            if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
+                return;
+            }
+            let Some(frame) = this.recorder.meter(crate::core::recorder::METER_SECONDS) else {
+                continue;
+            };
+            (this.sink)(UiEvent::Levels(frame));
         });
     }
 
@@ -515,6 +540,9 @@ impl Worker {
 /// of them: two seconds leaves the speaker's final call its share instead of
 /// spending the budget on display.
 const PARTIAL_INTERVAL: Duration = Duration::from_millis(2_000);
+
+/// How often the pill's own meter frame is emitted while a turn is live.
+const LEVELS_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Partials per turn. A very long take stops asking here rather than draining
 /// the minute's allowance, because a failed batch call loses the dictation
