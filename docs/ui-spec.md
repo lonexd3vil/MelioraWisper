@@ -79,12 +79,19 @@ thing:
 - **sliders** — open Settings on the General tab. (Sliders, not a gear: a
   toothed ring collapses into a sunburst at 15pt.)
 
-The waveform is nine bars built from the desktop's own `voiceLevel` bands and
-`rms` (no audio reaches this app). With no meter frames yet — the mic still
-opening, or the desktop's gate closed — the bars hold a resting arc, so the
-pill reads as a waveform instead of a row of dots. The dot left of the bars is
-mint while the desktop reports speech or while the turn is hands-free, grey
-otherwise. While polishing the bars settle to a flat dim row: the mic is
+The waveform is nine bars sampled from a five-band spectrum of this Mac's own
+microphone. While a turn is live the app meters the samples it is already
+capturing — an RMS with a 12 ms attack and a 180 ms release, plus five
+log-spaced bands from a filter bank — because a desktop that is not running its
+own voice session pushes flat levels, and a waveform has to answer the person
+speaking into it. Levels are mapped in decibels so the first quiet word is
+visible, and the bands are drawn relative to the frame's loudest one so a loud
+voice keeps its shape instead of pinning every bar to full. Outside a turn the
+desktop's `voiceLevel` frames drive the same bars. With nothing to show — the
+mic still opening, or a silence — the bars ease to a resting arc, so the pill
+reads as a waveform instead of a row of dots. The dot left of the bars is mint
+while the microphone reports speech or while the turn is hands-free, grey
+otherwise. While polishing the bars settle into a slow pulse: the mic is
 closed and the pill says so.
 
 ## 4. Gestures
@@ -153,8 +160,10 @@ for a paste that just landed.
   an `overflow_hidden` row, and because the row stays centred the mic does not
   move while they come out.
 - Selection and press are instant; only shape changes animate.
-- The waveform moves at the desktop's own ~60Hz level cadence while a turn is
-  live — that is the only continuous animation in the app.
+- The waveform moves on its own per-frame loop while a turn is live: the meter
+  hands over readings and the bars are eased toward them, quick up and slow
+  down, rather than copied, so a syllable lands and a pause decays. That is the
+  only continuous animation in the app.
 - Notices clear themselves after 2.5s.
 
 ## 7. Data boundary
