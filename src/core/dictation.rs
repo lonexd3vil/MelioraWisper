@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a release waits for a second press before it really stops the
 /// mic. Long enough to catch a double tap, short enough to feel like a release.
@@ -48,6 +48,10 @@ pub struct DictationManager {
     /// Every stop request takes a ticket. A deferred stop only fires while
     /// its ticket is still the latest — a double press spends a new one.
     stop_epoch: Mutex<u64>,
+    /// When the turn was told to stop — the key release, or the ✓. Everything
+    /// after it is measured from here, because "how long until my words
+    /// appear" is asked from the moment the person finished speaking.
+    stop_requested_at: Mutex<Option<Instant>>,
     /// The app that was focused when the turn started. Looking it up at
     /// paste time would name Wisper itself after a click on the pill.
     target: Mutex<String>,
@@ -69,6 +73,7 @@ impl DictationManager {
             raw: Mutex::new(String::new()),
             hands_free: Mutex::new(false),
             stop_epoch: Mutex::new(0),
+            stop_requested_at: Mutex::new(None),
             target: Mutex::new(String::new()),
             recorder: LocalRecorder::new(),
             chunks: Mutex::new(Vec::new()),
@@ -90,6 +95,10 @@ impl DictationManager {
         let generation = self.next_generation();
         *self.phase.lock().unwrap() = TurnPhase::Listening;
         *self.raw.lock().unwrap() = String::new();
+        *self
+            .stop_requested_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         *self
             .chunks
             .lock()
@@ -182,6 +191,7 @@ impl DictationManager {
     pub fn stop(self: &Arc<Self>) {
         let this = Arc::clone(self);
         std::thread::spawn(move || {
+            let stopping = Instant::now();
             let wav = match this.recorder.stop() {
                 Ok(wav) => wav,
                 Err(error) => {
@@ -192,10 +202,20 @@ impl DictationManager {
                     return;
                 }
             };
+            let microphone = stopping.elapsed();
+            let transcribing = Instant::now();
             let selected = crate::core::models::read_stt_model(&this.store);
             let result = Bridge::connect(&this.data_root).and_then(|bridge| {
                 bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
             });
+            // One line per turn: the microphone hand-back and the desktop's
+            // transcription, which are the two stages that never involve the
+            // pill. Polish logs its own, and the paste logs the rest, so a
+            // slow turn can be read stage by stage instead of guessed at.
+            eprintln!(
+                "meliora-wisper: turn timings: microphone {microphone:?}, transcribe {:?}",
+                transcribing.elapsed()
+            );
             match result {
                 Ok(text) => this.on_final(text, this.target(), false),
                 Err(error) => {
@@ -337,6 +357,27 @@ impl DictationManager {
         self.target.lock().unwrap().clone()
     }
 
+    /// Stamp the moment the turn was told to stop, once: a release that is
+    /// followed by its own deferred stop keeps the earlier, truthful instant.
+    fn mark_stop_requested(&self) {
+        let mut at = self
+            .stop_requested_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if at.is_none() {
+            *at = Some(Instant::now());
+        }
+    }
+
+    /// How long it has been since the turn was told to stop, for the log lines
+    /// that time a turn end to end.
+    pub fn since_stop_requested(&self) -> Option<Duration> {
+        self.stop_requested_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .map(|at| at.elapsed())
+    }
+
     fn epoch(&self) -> u64 {
         *self.stop_epoch.lock().unwrap()
     }
@@ -371,6 +412,9 @@ impl DictationManager {
         if release_gesture(self.phase(), self.hands_free()) != Gesture::Stop {
             return;
         }
+        // The release is when the person stopped speaking, so it starts the
+        // clock — not the stop the double-press wait defers.
+        self.mark_stop_requested();
         let epoch = self.bump_epoch();
         let this = Arc::clone(self);
         std::thread::spawn(move || {
@@ -403,6 +447,7 @@ impl DictationManager {
     }
 
     fn stop_now(self: &Arc<Self>) {
+        self.mark_stop_requested();
         self.set_hands_free(false);
         let epoch = self.bump_epoch();
         self.stop();
@@ -441,6 +486,14 @@ impl DictationManager {
     }
 }
 
+/// A duration as whole milliseconds, or a word when the turn never asked to
+/// stop — which is a bug worth seeing in the log rather than a zero.
+fn elapsed_since(duration: Option<Duration>) -> String {
+    duration
+        .map(|elapsed| format!("{} ms", elapsed.as_millis()))
+        .unwrap_or_else(|| "an unmeasured time".to_string())
+}
+
 struct Worker {
     manager: Arc<DictationManager>,
     data_root: PathBuf,
@@ -463,6 +516,7 @@ impl Worker {
         // Formatting is the person's toggle: off means the raw words go in as
         // spoken and no Brain pass runs at all.
         let format = crate::core::models::read_format_transcripts(&self.store);
+        let polishing = Instant::now();
         let (polished, fallback) = if format {
             match Bridge::connect(&self.data_root) {
                 Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
@@ -519,8 +573,15 @@ impl Worker {
         // insertion.
         let format = crate::core::models::read_format_transcripts(&self.store);
         let insertion = crate::core::inserter::insertion_text(format, &raw, &polished);
+        let polish = polishing.elapsed();
         match plan_insert(&raw, &insertion, &snippets) {
             InsertPlan::Paste(text) => {
+                // The rest of the turn is the paste, which the view measures and
+                // logs; together the lines account for release to inserted text.
+                eprintln!(
+                    "meliora-wisper: turn ready: polish {polish:?}, {} since the stop request",
+                    elapsed_since(self.manager.since_stop_requested())
+                );
                 self.manager.mark_done(generation);
                 (self.sink)(UiEvent::Dictation(DictationEvent::Ready {
                     raw,
