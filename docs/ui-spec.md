@@ -87,9 +87,15 @@ own voice session pushes flat levels, and a waveform has to answer the person
 speaking into it. Levels are mapped in decibels so the first quiet word is
 visible, and the bands are drawn relative to the frame's loudest one so a loud
 voice keeps its shape instead of pinning every bar to full. Outside a turn the
-desktop's `voiceLevel` frames drive the same bars. With nothing to show — the
-mic still opening, or a silence — the bars ease to a resting arc, so the pill
-reads as a waveform instead of a row of dots. The dot left of the bars is mint
+desktop's `voiceLevel` frames drive the same bars.
+
+Each bar is mirrored about the row's middle line, filled with a mint gradient
+that is brightest at its top and dims with the level, and carries a peak cap
+above and below it: the cap lifts with the bar, holds for 0.45 s and then falls
+slowly, so a quick passage leaves a readable trace and one loud syllable does
+not mark the row for the rest of the turn. With nothing to show — the mic still
+opening, or a silence — the bars ease to a resting arc, so the pill reads as a
+waveform instead of a row of dots. The dot left of the bars is mint
 while the microphone reports speech or while the turn is hands-free, grey
 otherwise. While polishing the bars settle into a slow pulse: the mic is
 closed and the pill says so.
@@ -179,4 +185,8 @@ level frames, interim/final turns, shell verbs. The view never calls the
 desktop directly and never sees the token. Insertion runs in the view because
 the keystroke belongs to the focused app, and it first re-activates the app
 the turn started in — a click on ✓ moves focus to the pill, and a paste
-follows focus.
+follows focus. The hand-back is checked, not assumed: the wait for that app to
+be frontmost is asked twice and answers honestly, and if it never arrives no
+keystroke is sent — the words go to the clipboard and the history and the pill
+says "Copied — press ⌘V to paste", because typing a dictation into whichever
+window does have the focus is worse than not pasting it.
