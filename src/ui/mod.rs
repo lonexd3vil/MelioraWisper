@@ -105,7 +105,11 @@ pub fn pill_top(display_bottom: Pixels, dock: Pixels) -> Pixels {
 }
 
 /// The waveform with no audio behind it: a still arc, tallest in the middle.
-const RESTING: [f32; 9] = [6., 10., 15., 19., 21., 19., 15., 10., 6.];
+///
+/// It is held as bar levels rather than heights so a silence can be *eased*
+/// into it like any other target, instead of snapping from a decaying row to a
+/// frozen one.
+const RESTING: [f32; 9] = [0.14, 0.33, 0.57, 0.81, 1.0, 0.81, 0.57, 0.33, 0.14];
 
 const INK: u32 = 0xf1f2f7;
 const INK_3: u32 = 0x858994;
@@ -188,6 +192,16 @@ pub struct WisperApp {
     levels: [f32; 5],
     rms: f32,
     is_speaking: bool,
+    /// The nine bar levels as drawn, eased toward the meter's shape every
+    /// frame.
+    bars: [f32; 9],
+    /// When the bars last advanced, and the processing pulse's phase.
+    bars_at: Option<Instant>,
+    pulse: f32,
+    /// When a meter frame with audio behind it last arrived. A live turn's
+    /// meter is the only source it has, and a pause in the words is the absence
+    /// of those frames rather than a flat one from somewhere else.
+    heard_at: Option<Instant>,
     hands_free: bool,
     hovering: bool,
     watching: bool,
@@ -234,6 +248,10 @@ impl WisperApp {
             levels: [0.0; 5],
             rms: 0.0,
             is_speaking: false,
+            bars: RESTING,
+            bars_at: None,
+            pulse: 0.0,
+            heard_at: None,
             hands_free: false,
             hovering: false,
             watching: false,
@@ -671,13 +689,21 @@ impl WisperApp {
                 }
             },
             UiEvent::Levels(frame) => {
-                // While a turn owns the microphone, the turn's own meter is
-                // the source the waveform draws from: frames pushed by a
-                // desktop whose voice session is not capturing land here too
-                // and would stomp the turn's animation mid-sentence, which is
-                // the glitch the still-frame wave used to be.
-                if self.core.dictation.phase() == TurnPhase::Listening {
+                // While a turn owns the microphone, the meter is that turn's own
+                // capture: the desktop is not running a voice session then, and
+                // the levels it pushes are flat. This guard used to drop *every*
+                // frame in this phase — the turn's own frames among them — so a
+                // dictation never moved the waveform at all, which is a waveform
+                // that does not answer a microphone. Only the empty frames are
+                // dropped now, and the turn's own pauses are timed by
+                // `advance_bars`, which already owns the animation clock.
+                let listening = self.core.dictation.phase() == TurnPhase::Listening;
+                let empty = frame.rms <= 0.001 && frame.bands.iter().all(|band| *band <= 0.001);
+                if listening && empty {
                     return;
+                }
+                if !empty {
+                    self.heard_at = Some(Instant::now());
                 }
                 let LevelFrame {
                     rms,
@@ -834,27 +860,74 @@ impl WisperApp {
             .into_any_element()
     }
 
+    /// Advance the waveform's own motion: one eased step per frame.
+    ///
+    /// The meter hands over samples, not motion: a bar set straight from each
+    /// sample steps through the last sixty readings, and a bar eased toward them
+    /// moves. The easing has the same asymmetry the meter itself has — quick up,
+    /// slow down — so a syllable lands and a pause decays, and a silence settles
+    /// into the resting arc instead of collapsing to a dotted line.
+    fn advance_bars(&mut self) {
+        let now = Instant::now();
+        let elapsed = self
+            .bars_at
+            .map(|last| now.saturating_duration_since(last).as_secs_f32())
+            .unwrap_or(0.0)
+            .clamp(0.0, 0.1);
+        self.bars_at = Some(now);
+        self.pulse = (self.pulse + elapsed * std::f32::consts::TAU * 0.5) % std::f32::consts::TAU;
+
+        let listening = self.core.dictation.phase() == TurnPhase::Listening;
+        // A live turn's meter is its own capture, so the gaps between words are
+        // the absence of frames rather than a flat one. Holding the shape for a
+        // moment keeps a comma from flickering the arc back in.
+        let silent = if listening {
+            !self
+                .heard_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(140))
+        } else {
+            self.rms <= 0.001 && self.levels.iter().all(|level| *level <= 0.001)
+        };
+        let targets = wave_targets(&self.levels, self.rms, silent);
+        for (bar, target) in self.bars.iter_mut().zip(targets) {
+            let tau = if target > *bar { 0.045 } else { 0.16 };
+            let step = 1.0 - (-elapsed / tau).exp();
+            *bar += (target - *bar) * step;
+        }
+    }
+
     /// Nine bars, level-shaped, mint. With no meter frames yet — the desktop is
-    /// still opening the mic, or its gate is closed — a resting arc keeps the
+    /// still opening the mic, or its gate is closed — the resting arc keeps the
     /// pill reading as a waveform instead of a row of dots, and the first real
-    /// level replaces it. While polishing the wave is mid-transcription: a slow
-    /// breathing pulse says "working" rather than freezing into a flat row, and
-    /// the mic is closed so the pulse is the motion.
+    /// level eases it into the live shape. While polishing the wave is
+    /// mid-transcription: a slow breathing pulse says "working" rather than
+    /// freezing into a flat row, and the mic is closed so the pulse is the only
+    /// truthful motion.
+    ///
+    /// The five bands are sampled at nine positions, so the row is a smooth
+    /// spectrum rather than five heights repeated across it, and the drawn
+    /// levels are eased in `advance_bars` rather than set straight from the
+    /// last frame — a bar copied from a 60 Hz sample reads as a staircase.
     fn waveform(&self, polishing: bool) -> AnyElement {
-        let silent = self.rms <= 0.001 && self.levels.iter().all(|level| *level <= 0.001);
-        let bars: Vec<AnyElement> = (0..9)
-            .map(|index| {
-                let level = self.levels[index % 5].clamp(0.0, 1.0);
+        let bars: Vec<AnyElement> = self
+            .bars
+            .iter()
+            .map(|bar| {
+                let level = bar.clamp(0.0, 1.0);
                 let height = if polishing {
-                    // Processing is motion: a slow sine pulse over a base, so the
-                    // row reads as alive work and not as a captured frame.
-                    5.0 + 3.0 * (Instant::now().elapsed().as_secs_f32() * 2.0).sin()
-                } else if silent {
-                    RESTING[index]
+                    // Processing is motion: a slow sine over a base, so the row
+                    // reads as live work and not as a captured frame.
+                    5.0 + 3.0 * self.pulse.sin()
                 } else {
-                    3.0 + level * 19.0 * (0.65 + 0.35 * self.rms.clamp(0.0, 1.0))
+                    3.0 + 18.0 * level
                 };
-                let alpha = if polishing { 0x59 } else { 0xcc };
+                // Higher bars burn brighter: the same mint at one alpha reads
+                // as a flat block, and a loud syllable should look loud.
+                let alpha = if polishing {
+                    0x59
+                } else {
+                    0x77 + 0x55 * level as u32
+                };
                 div()
                     .w(px(3.))
                     .h(px(height))
@@ -952,6 +1025,29 @@ impl WisperApp {
     }
 }
 
+/// The nine bar targets for one meter reading.
+///
+/// The five bands are sampled at nine positions across the row, so a band that
+/// is loud fills the bars around it instead of repeating the same height five
+/// times; the whole row is then scaled by how loud the frame is overall, so a
+/// quiet word is a short row and a loud one fills the pill. With nothing to
+/// show, the target is the resting arc.
+fn wave_targets(levels: &[f32; 5], rms: f32, silent: bool) -> [f32; 9] {
+    let presence = 0.6 + 0.4 * rms.clamp(0.0, 1.0);
+    std::array::from_fn(|index| {
+        if silent {
+            return RESTING[index];
+        }
+        let position = index as f32 * (levels.len() - 1) as f32 / (RESTING.len() - 1) as f32;
+        let low = position.floor() as usize;
+        let high = (low + 1).min(levels.len() - 1);
+        let blend = position - low as f32;
+        let low_level = levels[low].clamp(0.0, 1.0);
+        let high_level = levels[high].clamp(0.0, 1.0);
+        ((low_level + (high_level - low_level) * blend) * presence).clamp(0.0, 1.0)
+    })
+}
+
 fn short(text: &str) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= 28 {
@@ -964,6 +1060,8 @@ fn short(text: &str) -> String {
 impl Render for WisperApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shape = self.shape();
+        // The waveform's motion, one eased step for this frame.
+        self.advance_bars();
         // A shape change is one movement: the card's size and how far the
         // options are out ease together, so opening and closing never snap.
         let to_expand = match shape {
@@ -1132,6 +1230,34 @@ mod tests {
     fn the_capsule_never_looks_like_a_panel() {
         assert!(LIVE.1 <= 56.0);
         assert!(LIVE.0 <= 288.0);
+    }
+
+    #[test]
+    fn a_loud_band_fills_the_bars_around_it() {
+        // The third band is the mask of a vowel: the bars over it are the tall
+        // ones, and the ends of the row stay down. Five heights repeated across
+        // nine bars would make every bar of the loud end equal.
+        let mut levels = [0.0; 5];
+        levels[2] = 0.9;
+        let targets = wave_targets(&levels, 0.9, false);
+        let peak = targets.iter().copied().fold(f32::MIN, f32::max);
+        assert_eq!(peak, targets[4], "the loud band is the middle of the row");
+        assert!(targets[3] < targets[4] && targets[5] < targets[4]);
+        assert!(
+            targets[0] <= targets[2] && targets[2] < targets[3] && targets[3] < targets[4],
+            "the row slopes into its peak: {targets:?}"
+        );
+        assert!(peak <= 1.0);
+    }
+
+    #[test]
+    fn a_quiet_frame_is_a_short_row_and_a_silence_is_the_arc() {
+        let mut levels = [0.0; 5];
+        levels[2] = 0.9;
+        let loud = wave_targets(&levels, 0.9, false)[4];
+        let quiet = wave_targets(&levels, 0.0, false)[4];
+        assert!(quiet < loud, "{quiet} was not under {loud}");
+        assert_eq!(wave_targets(&[0.0; 5], 0.0, true), RESTING);
     }
 
     #[test]
