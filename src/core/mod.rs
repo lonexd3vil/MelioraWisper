@@ -26,7 +26,6 @@ use tokio::runtime::{Builder, Runtime};
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Session(SessionState),
-    Mic(MicState),
     Levels(LevelFrame),
     Interim(String),
     Dictation(DictationEvent),
@@ -40,21 +39,6 @@ pub enum SessionState {
     HealthOnly { reason: String, error: String },
     Ready { capabilities: Vec<String> },
     Refused { code: String, message: String },
-}
-
-/// What Meliora Desktop says about its own microphone permission.
-///
-/// The microphone is the desktop's: only it can read the OS answer (TCC is per
-/// bundle) and only it can raise the prompt. This is the state it reports, so
-/// the pill can ask it to prompt when the permission is missing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MicState {
-    /// No answer yet, or the desktop does not publish the state.
-    #[default]
-    Unknown,
-    Granted,
-    Undetermined,
-    Denied,
 }
 
 /// One ~60 Hz meter frame, straight from `voiceLevel`. Post-AEC smoothed
