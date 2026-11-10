@@ -50,7 +50,7 @@ use crate::ui::settings::{SettingsApp, Tab};
 /// while they are hidden reads as a bar over the window behind it. The card is
 /// a filled capsule at every size, so shrinking it shrinks what is drawn, not
 /// just the empty space inside it.
-pub const REST: (f32, f32) = (84., 26.);
+pub const REST: (f32, f32) = (64., 18.);
 pub const HOVER: (f32, f32) = (100., 32.);
 pub const LIVE: (f32, f32) = (168., 38.);
 /// A notice gets three lines: the desktop's refusal sentences are long, and a
@@ -856,7 +856,7 @@ impl WisperApp {
             .child(self.glyphs.img(
                 feature.glyph(),
                 if active { Tint::Ink } else { idle_tint },
-                15.,
+                12.,
             ))
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 if *hovered {
@@ -964,6 +964,12 @@ mod tests {
         assert!(REST.0 < HOVER.0 && HOVER.0 <= LIVE.0);
         assert!(REST.1 < HOVER.1 && HOVER.1 <= LIVE.1);
         assert!(LIVE.1 <= NOTICE.1);
+    }
+
+    #[test]
+    fn the_closed_pill_stays_a_mark_rather_than_a_banner() {
+        assert!(REST.0 <= 72.0);
+        assert!(REST.1 <= 22.0);
     }
 
     #[test]
