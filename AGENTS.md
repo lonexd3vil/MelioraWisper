@@ -1,8 +1,8 @@
 # Working contract for agents — MelioraWisper
 
 MelioraWisper is the dictate-anywhere extension: a native Rust + GPUI pill that
-borrows the desktop's microphone, transcription and Brain, polishes the words,
-and pastes them into whatever app has focus. `README.md` says what it is,
+records on this Mac, borrows the desktop's transcription and Brain, polishes the
+words, and pastes them into whatever app has focus. `README.md` says what it is,
 `docs/ui-spec.md` says what it looks like, `THREAT-MODEL.md` says what it must
 never do. Read the document for the layer you are touching.
 
@@ -41,15 +41,12 @@ not here. This repo consumes them; it does not reinterpret them.
 
 ## Invariants that break the product
 
-- **The desktop is authoritative.** The mic, VAD, transcription, polish model
-  and entitlement all live behind `127.0.0.1:8791`. This app never opens its
-  own microphone, never ships a second STT engine, and never invents levels
-  where real `voiceLevel` frames exist. Its microphone permission is the
-  desktop's to hold and only the desktop can raise the OS prompt, so the pill
-  watches `micPermission` on `GET /v1/voice/status` and, when it is not
-  granted, asks the desktop to prompt for itself with the
-  `requestMicPermission` command. A refusal gets one pill sentence, never a
-  repeating nag.
+- **The desktop is authoritative.** Transcription, the polish model and
+  entitlement live behind `127.0.0.1:8791`. Wispr opens this Mac's microphone
+  for the turn, keeps the WAV in memory, and posts it to the desktop's transcribe
+  route; it never ships a second STT engine and never invents levels. The
+  microphone permission belongs to this process, so the first capture raises
+  the OS prompt. A refused start gets one pill sentence, never a polling nag.
 - **The token stays in Rust.** It is read from `meliora-extensions.json`,
   held in `core`, and never enters a view, a log, a history file or an error
   string. A `Debug` that prints it fails review.
