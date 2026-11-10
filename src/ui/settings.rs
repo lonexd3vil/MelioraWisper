@@ -1135,7 +1135,8 @@ impl Render for SettingsApp {
                 div()
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_hidden()
+                    .id("settings-scroll")
+                    .overflow_y_scroll()
                     .px(px(24.))
                     .child(body),
             )
