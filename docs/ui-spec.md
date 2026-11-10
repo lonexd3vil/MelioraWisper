@@ -127,10 +127,15 @@ item's own `rect()` reports a zero-height frame on macOS 27, and an `NSMenu`
 attached to the item is presented from that frame — above the top of the
 screen, invisible. That is why the menu looked dead.
 
-The release waits 260ms before it stops the mic so the second press of a
-double tap can claim the turn instead of losing the first words. A stop whose
-transcript never arrives times out after 8s with "The desktop never sent a
-transcript — try again" rather than recording forever.
+The release closes the microphone at once and pauses the take: a device should
+not stay open while a double tap decides, and the audio is already in memory.
+The 260 ms window still runs down before the turn ends, and the take is
+transcribed during it, so the common single release no longer pays the window
+in front of the microphone being freed or the words being asked for. A second
+press inside the window reopens the microphone onto the same take and the turn
+goes on hands-free, so a double tap still claims the turn instead of losing the
+first words. A stop whose transcript never arrives times out with "The desktop
+never sent a transcript — try again" rather than recording forever.
 
 ## 5. Settings window
 
