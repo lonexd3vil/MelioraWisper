@@ -369,38 +369,45 @@ impl Worker {
         let id = format!("wisper-{generation}");
         // The bool travels with the text: a deterministic fallback still
         // inserts, but the pill must say it was not the Brain that cleaned it.
-        let (polished, fallback) = match Bridge::connect(&self.data_root) {
-            Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
-                Ok(reply) => {
-                    check_serving_while_refused(&bridge);
-                    (reply.trim().to_string(), false)
-                }
-                Err(error) => {
-                    if error.code() == "entitlement_required"
-                        || error.code() == "sign_in_required"
-                        || error.code() == "build_not_entitled"
-                    {
-                        // A superseded turn stays silent even here: the user
-                        // already cancelled, and a refusal for a dead turn is
-                        // a lie about the live one.
-                        if self.manager.is_current(generation) {
-                            (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                                message: refusal_message(error.code()),
-                            }));
-                        }
-                        return;
+        // Formatting is the person's toggle: off means the raw words go in as
+        // spoken and no Brain pass runs at all.
+        let format = crate::core::models::read_format_transcripts(&self.store);
+        let (polished, fallback) = if format {
+            match Bridge::connect(&self.data_root) {
+                Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
+                    Ok(reply) => {
+                        check_serving_while_refused(&bridge);
+                        (reply.trim().to_string(), false)
                     }
-                    // Polish is best-effort: the deterministic text still inserts.
+                    Err(error) => {
+                        if error.code() == "entitlement_required"
+                            || error.code() == "sign_in_required"
+                            || error.code() == "build_not_entitled"
+                        {
+                            // A superseded turn stays silent even here: the user
+                            // already cancelled, and a refusal for a dead turn is
+                            // a lie about the live one.
+                            if self.manager.is_current(generation) {
+                                (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                                    message: refusal_message(error.code()),
+                                }));
+                            }
+                            return;
+                        }
+                        // Polish is best-effort: the deterministic text still inserts.
+                        eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
+                        (deterministic.clone(), true)
+                    }
+                },
+                Err(error) => {
+                    // The desktop went away mid-turn. Losing the sentence is
+                    // worse than pasting it unpolished — and the pill says so.
                     eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
                     (deterministic.clone(), true)
                 }
-            },
-            Err(error) => {
-                // The desktop went away mid-turn. Losing the sentence is
-                // worse than pasting it unpolished — and the pill says so.
-                eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
-                (deterministic.clone(), true)
             }
+        } else {
+            (raw.trim().to_string(), false)
         };
 
         // The user may have cancelled — or started a newer turn — while the
@@ -411,7 +418,13 @@ impl Worker {
         }
 
         let snippets = Snippets::load(&self.store).pairs();
-        match plan_insert(&raw, &polished, &snippets) {
+        // Formatting is the person's toggle, read per turn so a Settings
+        // change reaches the next dictation without a relaunch. Off means the
+        // words go in as spoken; on means the cleaned copy is shaped for
+        // insertion.
+        let format = crate::core::models::read_format_transcripts(&self.store);
+        let insertion = crate::core::inserter::insertion_text(format, &raw, &polished);
+        match plan_insert(&raw, &insertion, &snippets) {
             InsertPlan::Paste(text) => {
                 self.manager.mark_done(generation);
                 (self.sink)(UiEvent::Dictation(DictationEvent::Ready {

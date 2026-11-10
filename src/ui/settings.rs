@@ -78,6 +78,9 @@ pub struct SettingsApp {
     /// "no fraction", which is what a CoreML compile honestly reports.
     model_progress: f64,
     model_detail: String,
+    /// Whether the next turn is formatted (cleaned and shaped) before it is
+    /// inserted. Read from the store on open; the toggle writes it back.
+    format_transcripts: bool,
     dictations: Vec<crate::core::history::HistoryRow>,
     clips: Vec<String>,
     notice: Option<Notice>,
@@ -97,6 +100,7 @@ impl SettingsApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let stt_model = read_stt_model(&store);
+        let format_transcripts = crate::core::models::read_format_transcripts(&store);
         let mut app = Self {
             focus: cx.focus_handle(),
             tab,
@@ -115,6 +119,7 @@ impl SettingsApp {
             model_state: "idle".to_string(),
             model_progress: -1.0,
             model_detail: String::new(),
+            format_transcripts,
             notice: None,
             glyphs: Glyphs::new(),
             sink,
@@ -481,6 +486,25 @@ impl SettingsApp {
         self.set_notice("History cleared", cx);
     }
 
+    /// Flip the formatting toggle and keep the settings file in step. The
+    /// in-memory answer is what the next turn reads, so it moves even when the
+    /// write fails; the notice then names the failure rather than pretending.
+    fn set_format(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Err(error) = crate::core::models::write_format_transcripts(&self.store, on) {
+            self.set_notice(error, cx);
+            return;
+        }
+        self.format_transcripts = on;
+        self.set_notice(
+            if on {
+                "Formatting: on"
+            } else {
+                "Formatting: off"
+            },
+            cx,
+        );
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.capturing.is_some() {
             let key = event.keystroke.key.to_lowercase();
@@ -746,6 +770,9 @@ impl SettingsApp {
                         this.model_menu = !this.model_menu;
                         cx.notify();
                     }
+                    Action::ToggleFormat => {
+                        this.set_format(!this.format_transcripts, cx);
+                    }
                     Action::Copy(index) => this.copy_row(index, cx),
                     Action::Edit(index) => {
                         window.focus(&this.focus);
@@ -900,6 +927,16 @@ impl SettingsApp {
                 "Insertion",
                 "Clipboard save → copy → Cmd/Ctrl+V; the dictation stays on the clipboard",
                 div().into_any_element(),
+            ))
+            .child(self.row(
+                "Formatting",
+                "Ask the Brain to clean and shape the dictated text before it is inserted",
+                self.button(
+                    "wisper-format",
+                    if self.format_transcripts { "On" } else { "Off" },
+                    cx,
+                    Action::ToggleFormat,
+                ),
             ))
             .child(self.row(
                 "Desktop",
@@ -1065,6 +1102,8 @@ enum Action {
     Edit(usize),
     /// Forget the chord in one slot.
     Clear(usize),
+    /// Flip whether the next turn is formatted before it is inserted.
+    ToggleFormat,
 }
 
 impl Render for SettingsApp {

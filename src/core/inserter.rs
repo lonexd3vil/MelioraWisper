@@ -20,6 +20,21 @@ pub enum InsertPlan {
     Skip,
 }
 
+/// The text a turn inserts.
+///
+/// `format_transcripts` is the Settings answer: with it off, the raw words go
+/// in as spoken and only a cleaned copy is shaped for insertion when it is on.
+/// The toggle is read per turn, so a change in Settings reaches the next
+/// dictation without a relaunch, and the core never quietly reformats behind
+/// the person's back.
+pub fn insertion_text(format_transcripts: bool, raw: &str, cleaned: &str) -> String {
+    if format_transcripts {
+        cleaned.trim().to_string()
+    } else {
+        raw.trim().to_string()
+    }
+}
+
 /// Decide the text: snippet expansion wins over the polished text only when
 /// the raw dictation started with the trigger; otherwise the polished text.
 pub fn plan_insert(raw: &str, polished: &str, snippets: &[(String, String)]) -> InsertPlan {
@@ -80,6 +95,22 @@ mod tests {
         assert_eq!(
             plan_insert("hello um world", "Hello, world.", &[]),
             InsertPlan::Paste("Hello, world.".to_string())
+        );
+    }
+
+    #[test]
+    fn the_toggle_off_keeps_the_words_as_spoken() {
+        assert_eq!(
+            insertion_text(false, "  hello um world ", "Hello, world."),
+            "hello um world"
+        );
+    }
+
+    #[test]
+    fn the_toggle_on_shapes_the_cleaned_text() {
+        assert_eq!(
+            insertion_text(true, "hello um world", "Hello, world."),
+            "Hello, world."
         );
     }
 

@@ -164,6 +164,47 @@ pub fn write_stt_model(store: &Path, id: &str) -> Result<(), String> {
         .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
+/// Whether the person asked Wisper to format (clean and shape) the dictated
+/// text before it is inserted. Default on — an absent key keeps the shipped
+/// behaviour, so a settings file written by an older build is not silently
+/// reformatted one way or the other.
+pub fn read_format_transcripts(store: &Path) -> bool {
+    let raw = std::fs::read_to_string(settings_path(store)).ok();
+    let Some(raw) = raw else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return true;
+    };
+    value
+        .get("formatTranscript")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Write the formatting toggle, preserving every other key in `settings.json`.
+pub fn write_format_transcripts(store: &Path, on: bool) -> Result<(), String> {
+    let path = settings_path(store);
+    let mut value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    if on {
+        object.insert("formatTranscript".into(), Value::Bool(true));
+    } else {
+        object.insert("formatTranscript".into(), Value::Bool(false));
+    }
+    std::fs::create_dir_all(store)
+        .map_err(|error| format!("could not create {}: {error}", store.display()))?;
+    let encoded = serde_json::to_vec_pretty(&value)
+        .map_err(|error| format!("could not encode settings: {error}"))?;
+    std::fs::write(&path, encoded)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
+}
+
 fn settings_path(store: &Path) -> std::path::PathBuf {
     store.join("settings.json")
 }
@@ -246,6 +287,23 @@ mod tests {
         assert_eq!(value["other"], true);
         write_stt_model(&dir, "").unwrap();
         assert_eq!(read_stt_model(&dir), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_format_toggle_round_trips_and_defaults_on() {
+        let dir = temp_dir("format");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&dir.join("settings.json"), "{}").unwrap();
+        assert!(read_format_transcripts(&dir));
+        write_format_transcripts(&dir, false).unwrap();
+        assert!(!read_format_transcripts(&dir));
+        write_format_transcripts(&dir, true).unwrap();
+        assert!(read_format_transcripts(&dir));
+        // An older settings file with no key at all keeps formatting on.
+        std::fs::write(&dir.join("settings.json"), r#"{"hotkey":"ctrl+space"}"#).unwrap();
+        assert!(read_format_transcripts(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
