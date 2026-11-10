@@ -467,6 +467,10 @@ impl Worker {
             match Bridge::connect(&self.data_root) {
                 Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
                     Ok(reply) => {
+                        eprintln!(
+                            "meliora-wisper: polish answered with {} characters",
+                            reply.trim().chars().count()
+                        );
                         check_serving_while_refused(&bridge);
                         (reply.trim().to_string(), false)
                     }
