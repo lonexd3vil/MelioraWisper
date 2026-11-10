@@ -149,9 +149,11 @@ const IDLE_SECONDS: f32 = 0.25;
 /// radius the columns travel to, the dot they shrink to, and how long the fold
 /// takes. The ring is the same columns, so nothing is swapped in — the row bends
 /// into a circle and starts orbiting.
-const RING_RADIUS: f32 = 13.5;
-const RING_DOT: f32 = 2.4;
-const RING_DOT_SPAN: f32 = 1.6;
+/// The radius leaves room for the dot on every side: twenty-seven dots on a
+/// circle three points apart read as a ring, not as a lumpy bracelet.
+const RING_RADIUS: f32 = 14.5;
+const RING_DOT: f32 = 2.2;
+const RING_DOT_SPAN: f32 = 1.2;
 const RING_ALPHA: f32 = 232.0;
 const COLLAPSE_SECONDS: f32 = 0.22;
 /// How much of the ring's circumference the orbiting light covers: a narrow head
