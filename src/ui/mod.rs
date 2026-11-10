@@ -962,6 +962,14 @@ impl Render for WisperApp {
             _ => 1.,
         };
         self.advance(self.card_size(), to_expand, window);
+        // The live waveform is motion, not state: the processing pulse is a
+        // sine over the clock and the bars read meter frames that can change
+        // without a state change of their own. Asking for frames while a turn
+        // is live keeps the render loop sampling them — without that the pulse
+        // froze at its first sample and a quiet meter read as a still frame.
+        if shape == Shape::Live {
+            window.request_animation_frame();
+        }
         // GPUI reports hover only while the window is key, and a non-activating
         // panel never is: hover-in arrived, hover-out never did, and the pill
         // stayed open after the pointer left. The pointer's own position is the
