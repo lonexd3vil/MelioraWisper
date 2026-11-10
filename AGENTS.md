@@ -52,9 +52,10 @@ not here. This repo consumes them; it does not reinterpret them.
   string. A `Debug` that prints it fails review.
 - **The pill is a notch, not a panel.** One fixed 300 × 64 transparent window,
   bottom-centre, sitting 10pt above the Dock's measured top edge, with a
-  capsule card inside it: 64 × 18 at rest, 100 × 32 on
-  hover (dictate · history · settings), 168 × 38 while recording (waveform +
-  ✓/✕), 232 × 52 for a notice. Shape changes tween over 200ms. No native edge moves on hover. The frame's margin is click-through —
+  capsule card inside it: 68 × 20 at rest, 106 × 34 on
+  hover (dictate · history · settings), 220 × 44 while recording (waveform +
+  ✓/✕, folded into a loading ring while the words are polished), 244 × 56 for
+  a notice. Shape changes tween over 200ms. No native edge moves on hover. The frame's margin is click-through —
   `ignoresMouseEvents` while the pointer is off the card — so a click beside
   the pill reaches the app behind it. Settings and History are their own window
   (`src/ui/settings.rs`), never a mode of the pill.
