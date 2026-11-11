@@ -80,6 +80,22 @@ policy at startup, so the raw `cargo run` binary behaves exactly like the
 shipped bundle — background only, with the tray icon and the pill as its only
 surfaces.
 
+### Release a build locally
+
+```sh
+./create-release.sh --bump patch --asset macos=dist/ASSET.zip
+./create-release.sh --dry-run
+./create-release.sh --self-test
+```
+
+It writes `releases/<version>/` — the assets, their `.sha256`, the notes and a
+`updates.json` — plus `releases/updates.json` holding the history, in the
+`meliora-updates/v1` shape shared by every Meliora repository
+(`tool/updates_manifest.py`). Without `--asset` every file in `dist/` is taken
+and its platform read from the name. Nothing is uploaded: this tree is what goes
+to the release bucket, `releases/updates.json` first in the index's place and the
+version folder as its own prefix.
+
 That icon's menu is drawn by the app, not by AppKit: **Dictate**, **History**,
 **Settings…**, **Clear history**, **Quit**. An attached `NSMenu` is not usable
 here — macOS 27 reports the status item with a zero-height frame, so the menu is
