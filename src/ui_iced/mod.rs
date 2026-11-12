@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke, Text};
 use iced::{
-    alignment, keyboard, mouse, time, window::Id, Alignment, Color, Element, Font, Length, Point,
-    Rectangle, Renderer, Size, Subscription, Task, Theme,
+    alignment, keyboard, mouse, time, window, window::Id, Alignment, Color, Element, Font, Length,
+    Point, Rectangle, Renderer, Size, Subscription, Task, Theme,
 };
 
 use crate::core::clipboard::ClipboardHistory;
@@ -38,11 +38,24 @@ use wave::{Slice, COLUMNS, SLICE_SECONDS};
 pub const WINDOW_W: f32 = 300.;
 pub const WINDOW_H: f32 = 64.;
 
+/// How often the pill checks which display the pointer is on.
+const FOLLOW_EVERY: Duration = Duration::from_millis(250);
+
+/// Clear space around the card inside its window, for the hover halo and the
+/// rim's antialiasing.
+const FIT_MARGIN: f32 = 8.;
+
 /// At rest a closed mark; hover the options; live the tape and two buttons.
 const REST: (f32, f32) = (68., 20.);
 const HOVER: (f32, f32) = (106., 34.);
 const LIVE: (f32, f32) = (220., 44.);
 const NOTICE: (f32, f32) = (244., 56.);
+
+/// The system text size as a ratio of the default, read at the moment a shape
+/// is chosen so the notice follows the user's setting.
+fn text_scale() -> f32 {
+    crate::host::text_scale()
+}
 
 /// How long a shape change takes: short enough to feel like a response, long
 /// enough to read as one movement rather than a jump.
@@ -105,6 +118,8 @@ pub struct Core {
 pub enum Message {
     Core(UiEvent),
     Tick,
+    /// Re-place the pill on whichever display the pointer is on.
+    Follow,
     Enter,
     Exit,
     Moved(Point),
@@ -153,6 +168,8 @@ pub struct Pill {
 
     notice: Option<Notice>,
     window: Option<Id>,
+    /// The window's size as last asked of the host.
+    fitted: Size,
     last_tick: Instant,
 }
 
@@ -197,6 +214,7 @@ impl Pill {
             last_app: String::new(),
             notice: None,
             window: None,
+            fitted: Size::new(WINDOW_W, WINDOW_H),
             last_tick: now,
         }
     }
@@ -204,7 +222,25 @@ impl Pill {
     /// Put the pill back above the Dock on the display the pointer is on.
     fn replace(&self) -> Task<Message> {
         match self.window {
-            Some(id) => host_adapter::place(id, WINDOW_W, WINDOW_H).discard(),
+            Some(id) => {
+                let frame = self.fitted;
+                host_adapter::place(id, frame.width, frame.height).discard()
+            }
+            None => Task::none(),
+        }
+    }
+
+    /// Size the window to the card it draws, plus the margin the hover halo
+    /// needs, so the frame is only the pill and never a dark box around it.
+    fn fit(&mut self) -> Task<Message> {
+        let (w, h) = self.card;
+        let size = Size::new((w + FIT_MARGIN).max(REST.0), (h + FIT_MARGIN).max(REST.1));
+        if size == self.fitted {
+            return Task::none();
+        }
+        self.fitted = size;
+        match self.window {
+            Some(id) => window::resize(id, size),
             None => Task::none(),
         }
     }
@@ -230,7 +266,7 @@ impl Pill {
             Shape::Rest => REST,
             Shape::Hover => HOVER,
             Shape::Live => LIVE,
-            Shape::Notice => NOTICE,
+            Shape::Notice => (NOTICE.0 * text_scale(), NOTICE.1 * text_scale()),
         }
     }
 
@@ -442,9 +478,10 @@ impl Pill {
 
     fn card_rect(&self) -> Rectangle {
         let (w, h) = self.card;
+        let frame = self.fitted;
         Rectangle {
-            x: (WINDOW_W - w) / 2.0,
-            y: WINDOW_H - h,
+            x: (frame.width - w) / 2.0,
+            y: frame.height - h,
             width: w,
             height: h,
         }
@@ -514,8 +551,9 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
         }
         Message::Tick => {
             state.tick();
-            Task::none()
+            state.fit()
         }
+        Message::Follow => Task::batch([state.replace(), state.fit()]),
         Message::Enter => {
             state.hovering = true;
             state.retarget();
@@ -744,6 +782,7 @@ pub fn subscription(state: &Pill) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
+    let follow = time::every(FOLLOW_EVERY).map(|_| Message::Follow);
     let keys = keyboard::on_key_press(|key, modifiers| match key {
         keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::Escape),
         keyboard::Key::Character(c) if modifiers.command() => match c.as_str() {
@@ -752,7 +791,7 @@ pub fn subscription(state: &Pill) -> Subscription<Message> {
         },
         _ => None,
     });
-    Subscription::batch([ticks, keys, Subscription::run(core_events::events)])
+    Subscription::batch([ticks, follow, keys, Subscription::run(core_events::events)])
 }
 
 /// The core's channel, as a stream iced can subscribe to.
@@ -961,13 +1000,21 @@ impl canvas::Program<Message> for PillCanvas {
                     &Path::circle(Point::new(card.x + 14.0, card.y + 16.0), 2.6),
                     dot,
                 );
-                let lines = wrap(&text, 34, 3);
+                let scale = text_scale();
+                let size = 11.5 * scale;
+                // Characters that fit the card's width at this text size, so
+                // larger text wraps sooner rather than running past the rim.
+                let per_line = ((card.width - 36.0) / (size * 0.56)).max(8.0) as usize;
+                let lines = wrap(&text, per_line, 3);
                 for (index, line) in lines.iter().enumerate() {
                     frame.fill_text(Text {
                         content: line.clone(),
-                        position: Point::new(card.x + 22.0, card.y + 10.0 + index as f32 * 14.0),
+                        position: Point::new(
+                            card.x + 22.0,
+                            card.y + 10.0 * scale + index as f32 * 14.0 * scale,
+                        ),
                         color: if bad { RED } else { INK },
-                        size: 11.5.into(),
+                        size: size.into(),
                         font: Font::default(),
                         horizontal_alignment: alignment::Horizontal::Left,
                         vertical_alignment: Alignment::Center.into(),
