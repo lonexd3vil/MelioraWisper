@@ -43,7 +43,10 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(250);
 
 /// Clear space around the card inside its window, for the hover halo and the
 /// rim's antialiasing.
-const FIT_MARGIN: f32 = 4.;
+/// No slack: the window is the pill, so the pointer can only be over the card
+/// when it is over the pill. A margin here is what made the frame react where
+/// nothing was drawn.
+const FIT_MARGIN: f32 = 0.;
 
 /// A theme whose window clear is transparent.
 ///
@@ -161,7 +164,6 @@ pub struct Pill {
     tween: Option<Tween>,
 
     hovering: bool,
-    click_through: bool,
     cursor: Option<Point>,
     hover_feature: Option<Feature>,
 
@@ -210,7 +212,6 @@ impl Pill {
             expand: 0.0,
             tween: None,
             hovering: false,
-            click_through: false,
             cursor: None,
             hover_feature: None,
             tape: wave::resting_tape(),
@@ -419,17 +420,6 @@ impl Pill {
         }
     }
 
-    fn set_click_through(&mut self, through: bool) -> Task<Message> {
-        if self.click_through == through {
-            return Task::none();
-        }
-        self.click_through = through;
-        match self.window {
-            Some(id) => host_adapter::set_click_through(id, through).discard(),
-            None => Task::none(),
-        }
-    }
-
     // ---------- ticks ------------------------------------------------------
 
     fn tick(&mut self) {
@@ -582,12 +572,19 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
             state.fit()
         }
         Message::Follow => Task::batch([state.replace(), state.fit()]),
-        Message::Enter => Task::none(),
+        Message::Enter => {
+            // The frame is the pill, so entering the window is entering the
+            // card. macOS delivers enter/exit to a window that is not key,
+            // while move events are not reliably delivered at all.
+            state.hovering = true;
+            state.retarget();
+            Task::none()
+        }
         Message::Exit => {
             state.hovering = false;
             state.hover_feature = None;
             state.retarget();
-            state.set_click_through(true)
+            Task::none()
         }
         Message::Moved(point) => {
             state.cursor = Some(point);
@@ -595,13 +592,14 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
                 Some(Hit::Feature(feature)) => Some(feature),
                 _ => None,
             };
-            // Only the visible pill reacts: outside the card the window
-            // passes clicks through, so the margin never catches the pointer.
+            // Only the visible pill reacts. The frame is the card plus a
+            // few pixels of headroom for the size animation, so the pointer
+            // can be inside the window and outside the pill: hover follows
+            // the drawn capsule, not the frame.
             let over_card = state.card_rect().contains(point);
             if over_card != state.hovering {
                 state.hovering = over_card;
                 state.retarget();
-                return state.set_click_through(!over_card);
             }
             Task::none()
         }
