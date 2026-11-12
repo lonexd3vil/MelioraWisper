@@ -24,7 +24,6 @@ pub const COLUMNS: usize = VISIBLE + 1;
 pub const VIEW: f32 = PITCH * VISIBLE as f32;
 /// The dot left of the tape that says the microphone is open, and its gap.
 pub const DOT: f32 = 4.;
-pub const GAP: f32 = 4.;
 /// The height of a column: a bar mirrored about the middle line, with room
 /// above and below for the contour marks.
 pub const COLUMN: f32 = 34.;
