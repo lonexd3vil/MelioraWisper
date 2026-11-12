@@ -278,20 +278,55 @@ pub fn unhide() {
 #[cfg(not(target_os = "macos"))]
 pub fn unhide() {}
 
-/// The pill's own `NSWindow`, if this window is one.
-#[cfg(target_os = "macos")]
-fn ns_window(window: &gpui::Window) -> Option<*mut objc2::runtime::AnyObject> {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+/// The native window the host acts on.
+///
+/// This used to be `&gpui::Window`, which made every OS call here a GPUI call
+/// as well: placement, click-through, alpha and the scale repair all knew the
+/// UI framework. They never needed it — only the platform handle, the scale the
+/// renderer believes the window has, and the pointer position in window
+/// coordinates. The UI layer builds one of these (`ui/host_window.rs` for GPUI),
+/// which is what lets a second renderer reuse the whole module.
+#[derive(Clone, Copy)]
+pub struct HostWindow {
+    /// AppKit: the `NSWindow`. Win32: the `HWND`. Never dereferenced here
+    /// without the platform `cfg` that gives it meaning.
+    handle: *mut core::ffi::c_void,
+    /// The backing scale the renderer is painting at, which is the only way to
+    /// notice that it disagrees with the screen the window is on.
+    scale: f32,
+    /// The pointer in the window's own coordinates, where the renderer knows
+    /// it; `None` when it cannot say.
+    mouse: Option<(f32, f32)>,
+}
 
-    let handle = HasWindowHandle::window_handle(window).ok()?;
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return None;
-    };
-    let view = appkit.ns_view.as_ptr() as *mut AnyObject;
-    let ns: *mut AnyObject = unsafe { msg_send![view, window] };
-    (!ns.is_null()).then_some(ns)
+impl HostWindow {
+    pub fn new(handle: *mut core::ffi::c_void, scale: f32) -> Self {
+        Self {
+            handle,
+            scale,
+            mouse: None,
+        }
+    }
+
+    pub fn with_mouse(mut self, mouse: Option<(f32, f32)>) -> Self {
+        self.mouse = mouse;
+        self
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ns_window(&self) -> Option<*mut objc2::runtime::AnyObject> {
+        let window = self.handle as *mut objc2::runtime::AnyObject;
+        (!window.is_null()).then_some(window)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn hwnd(&self) -> *mut core::ffi::c_void {
+        self.handle
+    }
 }
 
 /// Where a window should sit when it opens.
@@ -312,17 +347,12 @@ pub enum Placement {
 /// process launched, not where the eyes are. Returns false when the host will
 /// not say, leaving the frame where it was.
 #[cfg(target_os = "macos")]
-pub fn place_at_pointer(
-    window: &mut gpui::Window,
-    width: f32,
-    height: f32,
-    placement: Placement,
-) -> bool {
+pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: Placement) -> bool {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_core_foundation::{CGPoint, CGRect};
 
-    let Some(ns_window) = ns_window(window) else {
+    let Some(ns_window) = window.ns_window() else {
         return false;
     };
     unsafe {
@@ -367,17 +397,10 @@ pub fn place_at_pointer(
         let _: () = msg_send![ns_window, setFrameOrigin: origin];
         resync_drawable(ns_window);
     }
-    // GPUI caches the display's backing scale factor and re-reads it only from
-    // a platform resize or move callback. The move callback arrives before the
-    // window server has finished the crossing, so it records the scale of the
-    // display being left, and nothing re-reads it afterwards: the window sits
-    // at 300pt on a 1x display while GPUI paints every quad at 2x — the halved
-    // pill, and a halving the person asked for never made. A one-point resize
-    // and back goes through GPUI's own resize path, which re-reads the scale
-    // now that the window is really on the new display, and leaves the frame
-    // at the size the caller asked for.
-    window.resize(gpui::size(gpui::px(width), gpui::px(height + 1.0)));
-    window.resize(gpui::size(gpui::px(width), gpui::px(height)));
+    // The scale repair that follows a crossing is the renderer's, not the
+    // host's: a renderer caches the display's backing scale and re-reads it
+    // only from its own resize path, so the UI that owns it does the one-point
+    // resize and back. See `ui/host_window.rs`.
     true
 }
 
@@ -391,20 +414,20 @@ pub fn place_at_pointer(
 /// not touch key status, so a crossing never resigns key and never dismisses
 /// the pill.
 #[cfg(target_os = "macos")]
-pub fn begin_cross(window: &gpui::Window) {
+pub fn begin_cross(window: HostWindow) {
     set_alpha(window, 0.0);
 }
 
 /// Show the pill again once its frame and its scale agree.
 #[cfg(target_os = "macos")]
-pub fn reveal(window: &gpui::Window) {
+pub fn reveal(window: HostWindow) {
     set_alpha(window, 1.0);
 }
 
 #[cfg(target_os = "macos")]
-fn set_alpha(window: &gpui::Window, alpha: f64) {
+fn set_alpha(window: HostWindow, alpha: f64) {
     use objc2::msg_send;
-    if let Some(ns_window) = ns_window(window) {
+    if let Some(ns_window) = window.ns_window() {
         unsafe {
             let _: () = msg_send![ns_window, setAlphaValue: alpha];
         }
@@ -414,11 +437,11 @@ fn set_alpha(window: &gpui::Window, alpha: f64) {
 /// Whether GPUI's cached backing scale disagrees with the screen the window is
 /// on, with both numbers for the log.
 #[cfg(target_os = "macos")]
-pub fn scale_mismatch(window: &gpui::Window) -> Option<(f32, f32)> {
+pub fn scale_mismatch(window: HostWindow) -> Option<(f32, f32)> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
 
-    let ns_window = ns_window(window)?;
+    let ns_window = window.ns_window()?;
     unsafe {
         let screen: *mut AnyObject = msg_send![ns_window, screen];
         if screen.is_null() {
@@ -426,7 +449,7 @@ pub fn scale_mismatch(window: &gpui::Window) -> Option<(f32, f32)> {
         }
         let screen_scale: f64 = msg_send![screen, backingScaleFactor];
         let screen_scale = screen_scale as f32;
-        let cached = window.scale_factor();
+        let cached = window.scale();
         ((cached - screen_scale).abs() > 0.01).then_some((cached, screen_scale))
     }
 }
@@ -441,13 +464,13 @@ pub fn scale_mismatch(window: &gpui::Window) -> Option<(f32, f32)> {
 /// discovery failures are: the state is polled, the diagnosis is not printed on
 /// every poll.
 #[cfg(target_os = "macos")]
-pub fn watch_scale(window: &gpui::Window) -> bool {
+pub fn watch_scale(window: HostWindow) -> bool {
     static LAST: Mutex<Option<String>> = Mutex::new(None);
 
     let mismatch = scale_mismatch(window);
     let note = mismatch.map(|(cached, screen)| {
         format!(
-            "display scale mismatch: GPUI is painting at {cached}x, the window's screen reports {screen}x"
+            "display scale mismatch: the renderer is painting at {cached}x, the window's screen reports {screen}x"
         )
     });
     let mut last = LAST.lock().unwrap_or_else(|error| error.into_inner());
@@ -461,18 +484,18 @@ pub fn watch_scale(window: &gpui::Window) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn begin_cross(_window: &gpui::Window) {}
+pub fn begin_cross(_window: HostWindow) {}
 
 #[cfg(not(target_os = "macos"))]
-pub fn reveal(_window: &gpui::Window) {}
+pub fn reveal(_window: HostWindow) {}
 
 #[cfg(not(target_os = "macos"))]
-pub fn scale_mismatch(_window: &gpui::Window) -> Option<(f32, f32)> {
+pub fn scale_mismatch(_window: HostWindow) -> Option<(f32, f32)> {
     None
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn watch_scale(_window: &gpui::Window) -> bool {
+pub fn watch_scale(_window: HostWindow) -> bool {
     false
 }
 
@@ -514,13 +537,7 @@ fn responds_to_backing_change(view: *mut objc2::runtime::AnyObject) -> bool {
 /// Windows answer: the monitor under the cursor, in physical pixels, with the
 /// taskbar already excluded by `rcWork`.
 #[cfg(target_os = "windows")]
-pub fn place_at_pointer(
-    window: &mut gpui::Window,
-    width: f32,
-    height: f32,
-    placement: Placement,
-) -> bool {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: Placement) -> bool {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -528,13 +545,7 @@ pub fn place_at_pointer(
         MONITOR_DEFAULTTONEAREST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return false;
-    };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return false;
-    };
-    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let hwnd = window.hwnd();
     let mut cursor = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut cursor) } == 0 {
         return false;
@@ -574,7 +585,7 @@ pub fn place_at_pointer(
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn place_at_pointer(
-    _window: &mut gpui::Window,
+    _window: HostWindow,
     _width: f32,
     _height: f32,
     _placement: Placement,
@@ -590,12 +601,12 @@ pub fn place_at_pointer(
 /// Both AppKit and Win32 compare the display under the cursor with the display
 /// the window is on; an unknown answer is "same", which leaves the frame alone.
 #[cfg(target_os = "macos")]
-pub fn on_pointer_display(window: &gpui::Window) -> bool {
+pub fn on_pointer_display(window: HostWindow) -> bool {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_core_foundation::{CGPoint, CGRect};
 
-    let Some(ns_window) = ns_window(window) else {
+    let Some(ns_window) = window.ns_window() else {
         return true;
     };
     unsafe {
@@ -639,20 +650,13 @@ pub fn on_pointer_display(window: &gpui::Window) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-pub fn on_pointer_display(window: &gpui::Window) -> bool {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+pub fn on_pointer_display(window: HostWindow) -> bool {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
     };
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return true;
-    };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return true;
-    };
-    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let hwnd = window.hwnd();
     let mut cursor = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut cursor) } == 0 {
         return true;
@@ -663,7 +667,7 @@ pub fn on_pointer_display(window: &gpui::Window) -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn on_pointer_display(_window: &gpui::Window) -> bool {
+pub fn on_pointer_display(_window: HostWindow) -> bool {
     true
 }
 
@@ -676,11 +680,11 @@ pub fn on_pointer_display(_window: &gpui::Window) -> bool {
 /// location and the window's frame are both screen points from the bottom left,
 /// so the check needs no coordinate conversion.
 #[cfg(target_os = "macos")]
-pub fn pointer_over_card(window: &gpui::Window, width: f32, height: f32) -> bool {
+pub fn pointer_over_card(window: HostWindow, width: f32, height: f32) -> bool {
     use objc2::msg_send;
     use objc2_core_foundation::{CGPoint, CGRect};
 
-    let Some(ns_window) = ns_window(window) else {
+    let Some(ns_window) = window.ns_window() else {
         return false;
     };
     unsafe {
@@ -696,14 +700,11 @@ pub fn pointer_over_card(window: &gpui::Window, width: f32, height: f32) -> bool
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn pointer_over_card(window: &gpui::Window, width: f32, height: f32) -> bool {
-    use gpui::px;
-
-    let position = window.mouse_position();
-    position.x >= px(0.)
-        && position.y >= px(0.)
-        && position.x < px(width)
-        && position.y < px(height)
+pub fn pointer_over_card(window: HostWindow, width: f32, height: f32) -> bool {
+    let Some((x, y)) = window.mouse else {
+        return false;
+    };
+    x >= 0.0 && y >= 0.0 && x < width && y < height
 }
 
 /// Let clicks outside the card reach the app behind the pill.
@@ -714,10 +715,10 @@ pub fn pointer_over_card(window: &gpui::Window, width: f32, height: f32) -> bool
 /// that ignores mouse events passes clicks straight through, so the margin is
 /// switched off whenever the pointer is not over the card.
 #[cfg(target_os = "macos")]
-pub fn set_click_through(window: &gpui::Window, through: bool) {
+pub fn set_click_through(window: HostWindow, through: bool) {
     use objc2::msg_send;
 
-    let Some(ns_window) = ns_window(window) else {
+    let Some(ns_window) = window.ns_window() else {
         return;
     };
     unsafe {
@@ -726,7 +727,7 @@ pub fn set_click_through(window: &gpui::Window, through: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn set_click_through(_window: &gpui::Window, _through: bool) {}
+pub fn set_click_through(_window: HostWindow, _through: bool) {}
 
 /// Bring the app forward. An accessory app's new window is created and drawn
 /// but cannot become key until the app is active — it looks painted and then
