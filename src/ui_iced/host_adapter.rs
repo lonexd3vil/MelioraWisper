@@ -63,16 +63,3 @@ pub fn place(id: window::Id, width: f32, height: f32) -> Task<bool> {
         host::place_at_pointer(window, width, height, Placement::AboveDock)
     })
 }
-
-/// Let clicks through whenever the pointer is off the card.
-///
-/// iced has a first-class flag for this, so the window never has to be asked for
-/// its handle: `enable_mouse_passthrough` is the platform's own ignore-mouse
-/// switch, the same one AppKit's `setIgnoresMouseEvents:` sets.
-pub fn set_click_through(id: window::Id, through: bool) -> Task<()> {
-    if through {
-        window::enable_mouse_passthrough(id).map(|_: ()| ())
-    } else {
-        window::disable_mouse_passthrough(id).map(|_: ()| ())
-    }
-}
