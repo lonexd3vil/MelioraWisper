@@ -1,34 +1,39 @@
-# MelioraWisper — UI spec (GPUI)
+# MelioraWisper — UI spec (iced)
 
 The surface as built. The numbers are load-bearing: the native window and the
-painted card have to agree. They live in `src/ui/mod.rs` (`REST`, `HOVER`,
-`LIVE`, `NOTICE`) and `src/ui/settings.rs` (`WIDTH`, `HEIGHT`).
+painted card have to agree. They live in `src/ui_iced/mod.rs` (`REST`, `HOVER`,
+`LIVE`, `NOTICE`, `WINDOW_W`, `WINDOW_H`) and in the prose below.
+
+> **Status.** The pill, its four states, the tape, the gestures and the menu-bar
+> item are iced and shipping. The Settings window (§5) and the tray popover are
+> not ported yet: the pill answers "Settings are moving to the new window" and
+> the menu carries the same three verbs through `ShellEvent`. Sections below
+> that describe them are the behaviour they must come back with, not code that
+> exists.
 
 ## 1. Two windows, never one
 
 | | Pill | Settings |
 |---|---|---|
 | Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
-| Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
+| Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 (not ported) |
 | Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
-| Kind | `PopUp` — a floating panel above normal windows | `Normal`, no titlebar, movable |
+| Kind | always-on-top, borderless (`redraw` off, mouse passthrough on the margin) | `Normal`, no titlebar, movable |
 
-The pill never grows into a panel. Settings and History are a second window
-(`src/ui/settings.rs`) that closes on its own; the pill is unchanged while it
-is open.
+The pill never grows into a panel. Settings and History are a second window that
+closes on its own; the pill is unchanged while it is open. That window is the
+last surface still to be ported.
 
-The placement is measured, not assumed. `host::dock_inset()` asks the system how
-much of the display's bottom edge the Dock covers — `NSScreen.visibleFrame`'s
+The placement is measured, not assumed. `host::place_at_pointer` asks the system
+how much of the display's bottom edge the Dock covers — `NSScreen.visibleFrame`'s
 `origin.y` on macOS, the gap between the work area and the screen on Windows —
-and `ui::pill_top()` puts the frame 10pt above that. A fixed clearance is wrong
+and puts the frame `GAP_ABOVE_DOCK` above it, on the display the pointer is on. A fixed clearance is wrong
 on every Dock but the tallest: the old 128pt guess cleared a magnified Dock and
 left the pill floating halfway up the desktop. The gap is not zero because a
 card on the Dock's top edge would be drawn **behind the Dock**, which owns a
 higher window level — the first build that placed the pill at the very bottom
-was invisible in a screenshot while its window reported `alpha = 1`. The pill
-is a `PopUp` window (floating level) so it also stays above the focused app's
-window. A host that cannot answer uses `DOCK_FALLBACK` (96pt): erring high
-leaves the pill visible, while a guess that is too low hides it behind the Dock.
+was invisible in a screenshot while its window reported `alpha = 1`. The pill is
+an always-on-top window, so it also stays above the focused app's window.
 The measurement is taken when the window opens; moving the Dock while Wisper
 runs leaves the pill where it was until the next launch.
 
@@ -37,13 +42,13 @@ edge moves on hover and the notch cannot drift or jitter. Nothing resizes the
 window at runtime: resizing this window made the hover card draw at double
 scale, with its label clipped at the frame's edge.
 
-The transparent window means the card draws its own capsule (`rounded_full`)
-and rim; there is no window blur to clip, so no native corner masking is
-needed. The frame is larger than the rest card, and its margin still belongs to
-the window, so the margin is made click-through: `host::set_click_through` sets
-AppKit's `ignoresMouseEvents` whenever the pointer is off the card, and a window
-that ignores mouse events passes clicks straight through. A click on an input
-field beside the pill lands in that field instead of on the pill.
+The transparent window means the card draws its own capsule and rim; there is no
+window blur to clip, so no native corner masking is needed. The frame is larger
+than the rest card, and its margin still belongs to the window, so the margin is
+made click-through: whenever the pointer is off the card the window is told to
+ignore mouse events (`window::enable_mouse_passthrough`, the platform's own
+switch), and a click on an input field beside the pill lands in that field
+instead of on the pill.
 
 ## 2. Material and ink
 
@@ -56,8 +61,9 @@ field beside the pill lands in that field instead of on the pill.
   at 0x2a.
 - Font: SF Pro Text on macOS, Segoe UI on Windows — system only. Pill text
   10.5–11pt, settings labels 12.5pt, settings detail 11pt.
-- Icons are embedded SVGs rasterized at 3× (`src/ui/glyph.rs`), because GPUI's
-  `svg()` element paints nothing on this build.
+- Icons are drawn, not rasterised: the mic, clock and sliders are `canvas`
+  paths in `src/ui_iced/mod.rs`, so they scale with the display and carry no
+  asset or bitmap step.
 
 ## 3. The pill, state by state
 
@@ -69,10 +75,10 @@ field beside the pill lands in that field instead of on the pill.
 | Polishing | 220 × 44 | the same card with the tape folded into a spinning ring |
 | Notice | 244 × 56 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
-Hover is the pointer's own position over the card, read every 50ms. GPUI reports hover only while the window is key, and this non-activating
-panel never is: hover-in arrived, hover-out never did, and the pill stayed open
-after the pointer left. Polling the pointer is the only source that keeps
-working here. Hovering an option tints it and names it; clicking it does the
+Hover is the pointer's own position over the card, polled rather than trusted to
+enter/leave events: this is a non-activating panel, and a pointer that leaves
+without the window ever becoming key produces no leave. Polling is the only
+source that keeps working here. Hovering an option tints it and names it; clicking it does the
 thing:
 
 - **mic** — start hands-free recording (or finish a live turn).
@@ -173,13 +179,13 @@ never sent a transcript — try again" rather than recording forever.
 
 ## 5. Settings window
 
-The window is a non-activating panel (`WindowKind::PopUp`). While the agent is
+The window is a non-activating panel. While the agent is
 not the frontmost app — an unbundled `cargo run` can never be — a `Normal`
 window is created and painted but never becomes key, so it ignores every click
 and reads as hung. A panel takes clicks without activation.
 
-Hover is the pointer's position over the pill's frame, polled every 50ms, for
-the reason above: GPUI's hover events do not end on a window that is never key.
+Hover is the pointer's position over the pill's frame, polled, for the reason
+above: hover events do not end on a window that is never key.
 Leaving the pill closes it.
 
 Two tabs.
