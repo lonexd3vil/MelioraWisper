@@ -53,6 +53,7 @@ pub fn prepare(id: window::Id, width: f32, height: f32) -> Task<()> {
     with(id, move |window| {
         host::place_at_pointer(window, width, height, Placement::AboveDock);
         host::remove_window_shadow();
+        host::clear_backdrop(&window);
     })
 }
 
