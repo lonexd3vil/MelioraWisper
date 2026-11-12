@@ -1,13 +1,13 @@
 [package]
 name = "meliora-wisper"
 version = "0.1.0"
-description = "MelioraWisper — a Wispr-Flow-like dictate-anywhere voice extension for Meliora, drawn with GPUI"
+description = "MelioraWisper — a Wispr-Flow-like dictate-anywhere voice extension for Meliora, drawn with iced"
 authors = ["Meliora"]
 edition = "2021"
 rust-version = "1.90"
 
-# A native, GPU-drawn dictation bar. No WebView and no Tauri: GPUI owns the
-# window, the text and every pixel, while `src/core` keeps the desktop bridge
+# A native, GPU-drawn dictation bar. No WebView and no Tauri: iced owns the
+# window, the layout and every pixel, while `src/core` keeps the desktop bridge
 # exactly as `doc/meliora-extensions-contract.md` specifies — discovery file,
 # per-launch token, health gate, voice session, inference polish.
 [[bin]]
@@ -15,12 +15,9 @@ name = "meliora-wisper"
 path = "src/main.rs"
 
 [dependencies]
-# `runtime_shaders` compiles GPUI's own renderer shaders through the Metal API
-# at launch instead of invoking `xcrun metal` during the build. Required on
-# machines without the Xcode Metal Toolchain component.
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-# The migration target: the pill and panels are being rebuilt on iced, which
-# draws through wgpu and owns its own layout and event loop.
+# `canvas` draws the tape and the capsules without a widget theme; `advanced`
+# gives the mouse-area and scroll handling; `tokio` is the executor the core's
+# channels already use.
 iced = { version = "0.13", features = ["canvas", "advanced", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -48,12 +45,6 @@ tray-icon = "0.26"
 # sends the paste keystroke and `arboard` is the clipboard save/copy.
 arboard = "3"
 enigo = "0.6"
-
-# Rasterize the embedded glyph set into bitmaps `gpui::img` paints. The
-# `svg()` element paints nothing on this GPUI build, so icons cannot go
-# through it (same workaround as meliora-search).
-image = { version = "0.25", default-features = false, features = ["png"] }
-resvg = "0.45"
 
 # Case- and accent-insensitive dictionary matching.
 unicode-normalization = "0.1"
