@@ -1,6 +1,6 @@
 # Working contract for agents — MelioraWisper
 
-MelioraWisper is the dictate-anywhere extension: a native Rust + GPUI pill that
+MelioraWisper is the dictate-anywhere extension: a native Rust + iced pill that
 records on this Mac, borrows the desktop's transcription and Brain, polishes the
 words, and pastes them into whatever app has focus. `README.md` says what it is,
 `docs/ui-spec.md` says what it looks like, `THREAT-MODEL.md` says what it must
@@ -58,9 +58,9 @@ not here. This repo consumes them; it does not reinterpret them.
   a notice. Shape changes tween over 200ms. No native edge moves on hover. The frame's margin is click-through —
   `ignoresMouseEvents` while the pointer is off the card — so a click beside
   the pill reaches the app behind it. Settings and History are their own window
-  (`src/ui/settings.rs`), never a mode of the pill.
+  (a second window, not yet ported), never a mode of the pill.
 - **Icons are rasterized, not `svg()`.** The `svg()` element paints nothing on
-  this GPUI build; `src/ui/glyph.rs` turns the embedded SVG into a bitmap at
+  this build; the pill draws its mic, clock and sliders as canvas paths at
   3× and caches it per (glyph, tint, size).
 - **Insertion is explicit and reversible.** A paste happens only after a
   committed final transcript plus an explicit user gesture (release, ✓, or
@@ -75,7 +75,7 @@ not here. This repo consumes them; it does not reinterpret them.
   icon and the pill are surfaces.
 - **No remote assets.** Icons are embedded; fonts are the system's.
 - **The core does not know a window exists.** It reports through `EventSink`
-  and `UiEvent`; platform handles, focus and pixels stay in `src/ui`,
+  and `UiEvent`; platform handles, focus and pixels stay in `src/ui_iced`,
   `src/host.rs`.
 
 ## Honest verification
