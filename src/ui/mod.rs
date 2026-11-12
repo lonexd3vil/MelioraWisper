@@ -22,6 +22,7 @@
 //! committed final plus an explicit gesture — interim text is display only.
 
 pub mod glyph;
+pub mod host_window;
 pub mod icons;
 pub mod menu;
 pub mod settings;
@@ -549,7 +550,7 @@ impl WisperApp {
             // Opening a panel is a summon too: it belongs on the screen the
             // pointer is on, not on the display the process started from.
             let _ = handle.update(cx, |_, window, _| {
-                crate::host::place_at_pointer(
+                crate::ui::host_window::place(
                     window,
                     settings::WIDTH,
                     settings::HEIGHT,
@@ -1612,14 +1613,14 @@ impl Render for WisperApp {
                     // content view to rebuild its drawable from the screen the
                     // window really is on, and a one-point resize and back goes
                     // through GPUI's own resize path to make it do so.
-                    let stale = crate::host::watch_scale(window);
-                    let same_display = crate::host::on_pointer_display(window);
+                    let stale = crate::ui::host_window::watch_scale(window);
+                    let same_display = crate::ui::host_window::on_pointer_display(window);
                     let crossing = !same_display || stale;
                     if crossing {
                         if !same_display {
-                            crate::host::begin_cross(window);
+                            crate::ui::host_window::begin_cross(window);
                         }
-                        crate::host::place_at_pointer(
+                        crate::ui::host_window::place(
                             window,
                             WINDOW_W,
                             WINDOW_H,
@@ -1627,10 +1628,10 @@ impl Render for WisperApp {
                         );
                     }
                     let (width, height) = this.card_size();
-                    let inside = crate::host::pointer_over_card(window, width, height);
+                    let inside = crate::ui::host_window::pointer_over_card(window, width, height);
                     if this.click_through == inside {
                         this.click_through = !inside;
-                        crate::host::set_click_through(window, !inside);
+                        crate::ui::host_window::set_click_through(window, !inside);
                     }
                     this.hover(inside, cx);
                     crossing
@@ -1651,7 +1652,7 @@ impl Render for WisperApp {
                             .await;
                         let settled = this
                             .update_in(cx, |_, window, _| {
-                                !crate::host::scale_mismatch(window).is_some()
+                                !crate::ui::host_window::scale_mismatch(window).is_some()
                             })
                             .unwrap_or(true);
                         if settled {
@@ -1659,7 +1660,7 @@ impl Render for WisperApp {
                         }
                     }
                     let _ = this.update_in(cx, |_, window, _| {
-                        crate::host::reveal(window);
+                        crate::ui::host_window::reveal(window);
                         true
                     });
                 }
