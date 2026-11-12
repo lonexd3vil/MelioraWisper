@@ -3,7 +3,7 @@
 Dictate anywhere. Press the summon hotkey, speak, release — clean, formatted
 text lands in whatever app has focus.
 
-**Rust + GPUI** — the pill, the waveform, the transcript and every pixel are
+**Rust + iced** — the pill, the waveform, the transcript and every pixel are
 drawn by Zed's GPU toolkit. There is no WebView and no second speech engine:
 Wispr records locally, then sends the finished clip to Meliora Desktop for
 transcription and the polish model over the loopback extensions API
@@ -147,10 +147,9 @@ Layout
 ```
 src/main.rs          builds the core, opens the pill, pumps core → view events
 src/host.rs          hotkey, tray, clipboard save/copy, paste keystroke
-src/ui/mod.rs        theme + WisperApp (the notch pill)
-src/ui/settings.rs   the separate Settings / History window
-src/ui/glyph.rs      SVG → bitmap rasterizer + glyph cache
-src/ui/icons.rs      embedded SVG glyphs (mic, check, x, clock, sliders)
+src/ui_iced/mod.rs        the notch pill: four states, tape, buttons, verbs
+src/ui_iced/wave.rs       the tape's pure geometry
+src/ui_iced/host_adapter.rs iced window handle → the handle `host` takes
 src/core/mod.rs      EventSink / UiEvent, data_root / store_dir
 src/core/bridge.rs   discovery + pid check + health gate + voice/inference calls
 src/core/session.rs  single event socket, hello frame, risk signal
