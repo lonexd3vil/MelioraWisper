@@ -525,6 +525,40 @@ pub fn remove_window_shadow() {
     }
 }
 
+/// Make the window itself invisible, so the drawn card is the only edge.
+///
+/// `transparent: true` only asks the renderer to clear with alpha; the window
+/// keeps AppKit's opaque background and its own shadow, which showed as a dark
+/// rectangle around the pill. Cleared here, the card is the whole surface.
+pub fn clear_backdrop(window: &HostWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        let Some(target) = window.ns_window() else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![target, setOpaque: false];
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![target, setBackgroundColor: clear];
+            let _: () = msg_send![target, setHasShadow: false];
+            let content: *mut AnyObject = msg_send![target, contentView];
+            if !content.is_null() {
+                let _: () = msg_send![content, setWantsLayer: true];
+                let layer: *mut AnyObject = msg_send![content, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setOpaque: false];
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn remove_window_shadow() {}
 
