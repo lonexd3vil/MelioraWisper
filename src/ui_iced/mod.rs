@@ -43,7 +43,22 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(250);
 
 /// Clear space around the card inside its window, for the hover halo and the
 /// rim's antialiasing.
-const FIT_MARGIN: f32 = 8.;
+const FIT_MARGIN: f32 = 4.;
+
+/// A theme whose window clear is transparent.
+///
+/// iced fills the window with `palette.background` before drawing the view, so
+/// `Theme::Dark` painted an opaque rectangle behind the pill: that rectangle is
+/// the dark box around it. The pill draws its own surface, so nothing reads
+/// this colour.
+pub fn clear_theme() -> Theme {
+    let mut palette = iced::theme::Palette::DARK;
+    palette.background = Color::TRANSPARENT;
+    Theme::Custom(std::sync::Arc::new(iced::theme::Custom::new(
+        "Meliora Wisper".to_string(),
+        palette,
+    )))
+}
 
 /// At rest a closed mark; hover the options; live the tape and two buttons.
 const REST: (f32, f32) = (68., 20.);
@@ -235,12 +250,18 @@ impl Pill {
     fn fit(&mut self) -> Task<Message> {
         let (w, h) = self.card;
         let size = Size::new((w + FIT_MARGIN).max(REST.0), (h + FIT_MARGIN).max(REST.1));
-        if size == self.fitted {
-            return Task::none();
-        }
-        self.fitted = size;
         match self.window {
-            Some(id) => window::resize(id, size),
+            Some(id) => {
+                if size == self.fitted {
+                    return Task::none();
+                }
+                self.fitted = size;
+                window::resize(id, size)
+            }
+            // No window yet. Do not record `fitted`: a fit that runs before
+            // the window exists used to mark the size as applied, so the one
+            // resize that mattered never happened and the frame stayed at the
+            // 300 x 64 start size with the pill lost inside it.
             None => Task::none(),
         }
     }
@@ -261,12 +282,15 @@ impl Pill {
         }
     }
 
-    fn shape_size(shape: Shape) -> (f32, f32) {
+    fn shape_size(&self, shape: Shape) -> (f32, f32) {
         match shape {
             Shape::Rest => REST,
             Shape::Hover => HOVER,
             Shape::Live => LIVE,
-            Shape::Notice => (NOTICE.0 * text_scale(), NOTICE.1 * text_scale()),
+            Shape::Notice => match &self.notice {
+                Some(notice) => notice_size(&notice.text),
+                None => (NOTICE.0 * text_scale(), NOTICE.1 * text_scale()),
+            },
         }
     }
 
@@ -276,7 +300,7 @@ impl Pill {
             return;
         }
         self.shape = wanted;
-        let to = Self::shape_size(wanted);
+        let to = self.shape_size(wanted);
         let to_expand = if wanted == Shape::Hover { 1.0 } else { 0.0 };
         self.tween = Some(Tween {
             started: Instant::now(),
@@ -545,7 +569,11 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
         Message::Window(id) => {
             state.window = id;
             match id {
-                Some(id) => host_adapter::prepare(id, WINDOW_W, WINDOW_H).discard(),
+                Some(id) => Task::batch([
+                    host_adapter::prepare(id, WINDOW_W, WINDOW_H).discard(),
+                    // The window exists now: fit it to the card it draws.
+                    state.fit(),
+                ]),
                 None => Task::none(),
             }
         }
@@ -1000,23 +1028,22 @@ impl canvas::Program<Message> for PillCanvas {
                     .clone()
                     .unwrap_or_else(|| (self.status.clone(), self.status_bad));
                 let dot = if bad { RED } else { MINT };
-                frame.fill(
-                    &Path::circle(Point::new(card.x + 14.0, card.y + 16.0), 2.6),
-                    dot,
-                );
                 let scale = text_scale();
                 let size = 11.5 * scale;
+                let line_h = 14.0 * scale;
                 // Characters that fit the card's width at this text size, so
                 // larger text wraps sooner rather than running past the rim.
-                let per_line = ((card.width - 36.0) / (size * 0.56)).max(8.0) as usize;
+                let per_line = ((card.width - 40.0) / (size * 0.56)).max(8.0) as usize;
                 let lines = wrap(&text, per_line, 3);
+                // Centre the block in the card and put the dot on its first
+                // line, so one line and three both sit level.
+                let block = lines.len().max(1) as f32 * line_h;
+                let top = card.y + (card.height - block) / 2.0 + line_h / 2.0;
+                frame.fill(&Path::circle(Point::new(card.x + 16.0, top), 2.6), dot);
                 for (index, line) in lines.iter().enumerate() {
                     frame.fill_text(Text {
                         content: line.clone(),
-                        position: Point::new(
-                            card.x + 22.0,
-                            card.y + 10.0 * scale + index as f32 * 14.0 * scale,
-                        ),
+                        position: Point::new(card.x + 26.0, top + index as f32 * line_h),
                         color: if bad { RED } else { INK },
                         size: size.into(),
                         font: Font::default(),
@@ -1299,4 +1326,25 @@ fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
         out.push(current);
     }
     out
+}
+
+/// The notice card's size: its width hugs the longest wrapped line, so a short
+/// notice is a small pill and a long sentence grows the card. Both axes follow
+/// the system text size, so large type widens and heightens the pill instead of
+/// squeezing the sentence into the fixed capsule.
+fn notice_size(text: &str) -> (f32, f32) {
+    let scale = text_scale();
+    let size = 11.5 * scale;
+    let per_line = ((NOTICE.0 * scale - 40.0) / (size * 0.56)).max(8.0) as usize;
+    let lines = wrap(text, per_line, 3);
+    let longest = lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f32;
+    // 0.50em is the tighter average glyph width: the wrap above still uses
+    // 0.56 so the text cannot outgrow a card measured at 0.50.
+    let width = (longest * size * 0.50 + 38.0).clamp(132.0 * scale, NOTICE.0 * scale);
+    let height = (lines.len().max(1) as f32 * 14.0 + 22.0) * scale;
+    (width, height.max(NOTICE.1 * scale))
 }
