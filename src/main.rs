@@ -14,8 +14,12 @@
 // it is not compiled while it is ported onto iced. The core calls that only that
 // window makes therefore look dead from this binary; they are not. Remove this
 // allow with the port (see `docs/iced-migration.md`).
-#![allow(dead_code)]
 
+// The Settings and History surfaces are the last increment of the iced port
+// (docs/iced-migration.md): the clipboard, history and model helpers exist for
+// them, so `core` is the one module with no caller the compiler can see yet.
+// The app, the pill and the host are checked for dead code.
+#[allow(dead_code)]
 mod core;
 mod host;
 mod ui_iced;
