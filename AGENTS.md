@@ -84,3 +84,30 @@ Say which checks ran, which were only read, and what a human should look at.
 Do not claim a Windows result from macOS, and do not describe a paste you did
 not see land in a real app. If the desktop was in use, do not hijack it to
 test; leave the on-screen check to the user.
+
+## State machines
+
+This project's surfaces are state machines whether or not they are written as
+one. `implicit-state-machines.md` in the superproject is the inventory; these
+are the rules that keep a new one from being born implicit.
+
+- **Check the inventory before adding a flag.** If the machine is listed, extend
+  the named type. A fourth boolean beside the two that already disagree is the
+  problem, not the fix.
+- **One total type per surface.** If two fields can disagree about one thing,
+  the type is missing: a sealed class or enum carrying its payload, so
+  "starting with no process" cannot be constructed.
+- **One projection per question.** "Can this send?", "is it usable?", "should
+  this be drawn?" is one getter on the owner (`BrainService.unavailable` is the
+  pattern), and every widget asks that getter instead of the fields under it.
+- **One persistence boundary.** `fromJson` maps stored strings in, and an
+  unknown value becomes an explicit `unknown` that is reported — never a silent
+  `idle`. `toJson` writes one shape; no second writer re-derives it.
+- **Hide what cannot work.** A section or switch for a service that is not
+  present claims that it is. Leave it out; a disabled control is only right when
+  being disabled is the information.
+- **Pin every transition.** A new state gets a table test (state × event →
+  state) or a "these two cannot both be true" test. Debug fails loudly; release
+  counts it.
+The dictation generation counter is what makes a stale transcript harmless.
+Keep the phase total, and keep the counter checked before any write.
