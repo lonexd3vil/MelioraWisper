@@ -50,7 +50,6 @@ const SHAPE_TWEEN: f32 = 0.2;
 
 /// The gap above the Dock, and what to assume when the host cannot measure it.
 pub const GAP_ABOVE_DOCK: f32 = 10.;
-pub const DOCK_FALLBACK: f32 = 96.;
 
 const INK: Color = Color::from_rgba(0.945, 0.949, 0.969, 1.0);
 const INK_3: Color = Color::from_rgba(0.522, 0.537, 0.580, 1.0);
@@ -112,12 +111,9 @@ pub enum Message {
     Pressed,
     Released,
     Click(Point),
-    Commit,
-    Discard,
     Feature(Feature),
     Escape,
     Window(Option<Id>),
-    WindowReady,
 }
 
 pub struct Pill {
@@ -157,7 +153,6 @@ pub struct Pill {
 
     notice: Option<Notice>,
     window: Option<Id>,
-    started: Instant,
     last_tick: Instant,
 }
 
@@ -202,13 +197,16 @@ impl Pill {
             last_app: String::new(),
             notice: None,
             window: None,
-            started: now,
             last_tick: now,
         }
     }
 
-    pub fn hotkey_label(&self) -> &str {
-        &self.hotkey_label
+    /// Put the pill back above the Dock on the display the pointer is on.
+    fn replace(&self) -> Task<Message> {
+        match self.window {
+            Some(id) => host_adapter::place(id, WINDOW_W, WINDOW_H).discard(),
+            None => Task::none(),
+        }
     }
 
     fn phase(&self) -> TurnPhase {
@@ -550,14 +548,6 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
             state.take_click(point);
             Task::none()
         }
-        Message::Commit => {
-            state.commit();
-            Task::none()
-        }
-        Message::Discard => {
-            state.discard();
-            Task::none()
-        }
         Message::Feature(Feature::Dictate) => {
             state.record_target();
             state.core.dictation.toggle();
@@ -569,12 +559,16 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
             state.discard();
             Task::none()
         }
-        Message::WindowReady => Task::none(),
         Message::Core(event) => {
             let quit = matches!(event, UiEvent::Shell(ShellEvent::Quit));
+            // The chord is pressed where the eyes are: the notch moves to that
+            // display before the turn starts, not just when the process does.
+            let summon = matches!(event, UiEvent::Shell(ShellEvent::Press));
             apply_event(state, event);
             if quit {
                 iced::exit()
+            } else if summon {
+                state.replace()
             } else {
                 Task::none()
             }
