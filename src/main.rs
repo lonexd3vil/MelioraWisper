@@ -78,7 +78,9 @@ fn main() -> iced::Result {
             transparent: true,
             decorations: false,
             level: window::Level::AlwaysOnTop,
-            resizable: false,
+            // Resizable, so the frame can be fitted to the card it draws. It
+            // has no decorations, so there is no edge to drag.
+            resizable: true,
             size: Size::new(ui_iced::WINDOW_W, ui_iced::WINDOW_H),
             // Bottom centre, clear of the Dock. The host re-places it on the
             // display the pointer is on the moment the window exists; this only
