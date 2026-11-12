@@ -295,14 +295,14 @@ mod tests {
         let dir = temp_dir("format");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&dir.join("settings.json"), "{}").unwrap();
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
         assert!(read_format_transcripts(&dir));
         write_format_transcripts(&dir, false).unwrap();
         assert!(!read_format_transcripts(&dir));
         write_format_transcripts(&dir, true).unwrap();
         assert!(read_format_transcripts(&dir));
         // An older settings file with no key at all keeps formatting on.
-        std::fs::write(&dir.join("settings.json"), r#"{"hotkey":"ctrl+space"}"#).unwrap();
+        std::fs::write(dir.join("settings.json"), r#"{"hotkey":"ctrl+space"}"#).unwrap();
         assert!(read_format_transcripts(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
