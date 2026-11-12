@@ -3,6 +3,30 @@
 This is the port order for the iced rewrite. It is written before the code moves
 so each step lands green on its own, and so a failed step is one revert.
 
+## Where the port stands
+
+The pill is the default binary and it is iced: `src/main.rs` runs
+`ui_iced::update/view`, the tape geometry lives in `src/ui_iced/wave.rs` as pure
+functions with tests, and `src/ui_iced/host_adapter.rs` converts an iced window
+handle into the `HostWindow` that `host` takes. Verified on the machine, by
+capturing the window directly (`screencapture -l <id>`):
+
+- **Rest** — 68 × 20 capsule, mic glyph, at the bottom centre of the 300 × 64
+  frame, window at layer 3 (always on top) above the Dock.
+- **Hover** — the card tweens to 106 × 34 and the three glyphs unfurl (clock,
+  mic, sliders), the hovered one taking a disc behind it.
+- **Live** — 220 × 44, the mint dot, the tape (the resting arc until the meter
+  produces a reading), ✓ and ✕.
+- **Notice** — 244 × 56, a dot and wrapped lines; a failed turn shows the
+  desktop's own sentence in red rather than a generic failure.
+
+Not yet ported, and the reason `#![allow(dead_code)]` sits at the top of
+`src/main.rs`: the Settings/History window. Selecting it from the pill or the
+tray shows "moving to the new window" instead of opening a window, and the core
+calls that only that window makes look dead from this binary. Its GPUI source
+stays in `src/ui/` (uncompiled) until it is ported onto iced; remove the allow
+with that port.
+
 ## What the spike proved
 
 `src/bin/iced_spike.rs` (`cargo run --bin iced_spike`) answers the questions
