@@ -1,0 +1,87 @@
+# Moving the UI from GPUI to iced
+
+This is the port order for the iced rewrite. It is written before the code moves
+so each step lands green on its own, and so a failed step is one revert.
+
+## What the spike proved
+
+`src/bin/iced_spike.rs` (`cargo run --bin iced_spike`) answers the questions
+that decide the shape of the port:
+
+- iced 0.13 builds and links on this toolchain with `canvas`, `advanced` and
+  `tokio`; the GPUI dependency still builds beside it, so both can coexist.
+- A transparent, undecorated, always-on-top, non-resizable window comes up with
+  `window::Settings { transparent, decorations: false, level: AlwaysOnTop }`,
+  which is the pill's frame.
+- `canvas` draws the tape column by column at the pill's size
+  (`Path::rounded_rectangle` + `Stroke`), so the wave — the one part of the view
+  with no widget equivalent — has a home.
+- A 6-second launch produced no stderr and no panic; the process was killed by
+  `timeout`, which means the winit event loop was running. This is a startup
+  check, not a visual one.
+
+## Where GPUI is actually load-bearing
+
+The core (`src/core`, 4.6k lines) touches nothing graphical: it reports through
+`EventSink` and `UiEvent`. That is what makes this port possible at all. The
+coupling is in two places:
+
+| Location | GPUI use | Replacement |
+| --- | --- | --- |
+| `src/ui/mod.rs` (2 065) | element tree, `with_animation`, custom draw | iced widgets + `canvas` |
+| `src/ui/settings.rs` (1 145) | forms, scroll, tabs | iced widgets, one `Message` per field |
+| `src/ui/menu.rs` (159) | popover menu | iced `overlay` / a second window |
+| `src/ui/icons.rs`, `glyph.rs` (255) | `gpui::img` from rasterised SVG | `iced::widget::image` with the same bitmaps, or `svg` |
+| `src/host.rs` (1 365) | `&gpui::Window` in 15 functions: placement, alpha, click-through, shadow | plain `raw_window_handle` passed in; iced exposes the same handle |
+
+Everything else in `host.rs` — hotkey registration, tray, dock inset, clipboard
+insertion, frontmost app — is already GPUI-free and moves unchanged.
+
+## Order
+
+1. **Take the window out of `host.rs`.** Replace `&gpui::Window` with the
+   platform handle (`raw_window_handle::RawWindowHandle`) or a small
+   `HostWindow` enum. The GPUI build keeps working by passing the handle GPUI
+   already exposes. This is the prerequisite: without it, the iced app cannot
+   reuse placement, click-through or shadow removal, and those are the parts
+   that make the pill feel native.
+2. **Split the crate into a library and bins.** `src/lib.rs` with `pub mod
+   core; pub mod host;`, the existing `src/main.rs` as the GPUI bin, a new
+   `src/bin/wisper_iced.rs` as the port. Both compile; nothing is deleted yet.
+3. **Port the pill** (`Shape`, `Feature`, `Slice`, `Notice`, the tape and the
+   folded columns) onto `canvas`, keeping `bar_edges`, `cap_top`, `centroid`,
+   `reading`, `tone_of`, `arc_at`, `scroll_offset`, `push_slice` and
+   `contour_of` as they are — they are pure and already tested.
+4. **Port Settings**, one tab per commit, in the order a reader uses them:
+   General, Dictionary, Snippets, History, Models.
+5. **Port the tray menu** as an iced overlay, or keep the native menu if
+   AppKit's is closer to the platform.
+6. **Parity gate, on the machine, not in CI:** dictate into TextEdit, Mail and
+   a terminal; hold-to-talk and hands-free; per-app polish; the clipboard dance
+   and its history; hotkey rebind; multi-display placement; click-through in the
+   rest state; the notch geometry at 1× and 2×; a 5-minute take; a refused
+   hotkey; the desktop being absent.
+7. **Flip the default binary**, then delete `src/ui` and the `gpui` dependency in
+   two separate commits.
+
+## Invariants the port must keep
+
+- **The window is the card.** No second surface, no margin, no painted shadow;
+  the drawn radius is the visible edge.
+- **One state machine.** `SessionState` and `TurnPhase` already carry their
+  payloads and a generation counter; the iced view projects them and never
+  invents a flag of its own.
+- **No second microphone.** Voice is the desktop's session; the UI only shows
+  the frames it is given.
+- **Insertion is the clipboard dance**, and the displaced text stays in visible
+  history.
+- **Redraw only when something changed.** The GPUI view animates three
+  properties; the iced port should use `Subscription` ticks only while a turn or
+  a transition is live, and otherwise sleep.
+
+## Why this is staged rather than one commit
+
+A 3 500-line visual rewrite cannot be verified from a headless run. Landing it
+in one pass would put the product's only surface in a state nobody has seen,
+which is the opposite of the brief ("no janky UI, nothing glitched"). Each step
+above is reversible, and the old UI keeps working until step 7.
