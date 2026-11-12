@@ -27,7 +27,7 @@ mod ui_iced;
 use std::sync::Arc;
 
 use iced::window;
-use iced::{Point, Size, Theme};
+use iced::{Point, Size};
 
 use crate::core::dictation::DictationManager;
 use crate::core::session::ExtensionSession;
@@ -85,7 +85,7 @@ fn main() -> iced::Result {
     let pill = Pill::new(core, sink, hotkeys);
 
     iced::application("MelioraWisper", ui_iced::update, ui_iced::view)
-        .theme(|_| Theme::Dark)
+        .theme(|_| ui_iced::clear_theme())
         .subscription(ui_iced::subscription)
         .window(window::Settings {
             transparent: true,
