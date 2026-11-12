@@ -259,62 +259,21 @@ fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
     (x as i32, y as i32)
 }
 
-/// Undo `cx.hide()` so a summon can actually show the pill again.
-///
-/// `cx.hide()` is an app hide, and GPUI only exposes `activate` — never a
-/// self unhide. Without an explicit `unhideWithoutActivation` the app stays
-/// hidden after the first dismiss and the hotkey looks dead even though the
-/// receiver still fires. Must run on the main thread; the summon pump does.
-#[cfg(target_os = "macos")]
-pub fn unhide() {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let _: () = msg_send![app, unhideWithoutActivation];
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn unhide() {}
-
 /// The native window the host acts on.
 ///
-/// This used to be `&gpui::Window`, which made every OS call here a GPUI call
-/// as well: placement, click-through, alpha and the scale repair all knew the
-/// UI framework. They never needed it — only the platform handle, the scale the
-/// renderer believes the window has, and the pointer position in window
-/// coordinates. The UI layer builds one of these (`ui/host_window.rs` for GPUI),
-/// which is what lets a second renderer reuse the whole module.
+/// A platform handle and nothing else: placement, click-through and the Dock
+/// inset never needed to know which renderer owns the frame, which is what lets
+/// this module stay the same whoever draws the pixels.
 #[derive(Clone, Copy)]
 pub struct HostWindow {
     /// AppKit: the `NSWindow`. Win32: the `HWND`. Never dereferenced here
     /// without the platform `cfg` that gives it meaning.
     handle: *mut core::ffi::c_void,
-    /// The backing scale the renderer is painting at, which is the only way to
-    /// notice that it disagrees with the screen the window is on.
-    scale: f32,
-    /// The pointer in the window's own coordinates, where the renderer knows
-    /// it; `None` when it cannot say.
-    mouse: Option<(f32, f32)>,
 }
 
 impl HostWindow {
-    pub fn new(handle: *mut core::ffi::c_void, scale: f32) -> Self {
-        Self {
-            handle,
-            scale,
-            mouse: None,
-        }
-    }
-
-    pub fn with_mouse(mut self, mouse: Option<(f32, f32)>) -> Self {
-        self.mouse = mouse;
-        self
-    }
-
-    pub fn scale(&self) -> f32 {
-        self.scale
+    pub fn new(handle: *mut core::ffi::c_void) -> Self {
+        Self { handle }
     }
 
     #[cfg(target_os = "macos")]
@@ -334,20 +293,23 @@ impl HostWindow {
 pub enum Placement {
     /// Bottom-centred, clear of the Dock or taskbar — the pill's notch.
     AboveDock,
-    /// Centred in the visible area — a panel that follows the eyes.
-    Centred,
 }
 
 /// Move a window onto the display the pointer is on.
 ///
-/// GPUI 0.2 can create a window at a size and origin but cannot move one
+/// iced can create a window at a size and origin but cannot move one
 /// afterwards, so this asks the host's window server directly: AppKit's
 /// `setFrameOrigin`, Win32's `SetWindowPos`. The pointer is the only honest
 /// answer to "which screen is the user on" — the primary display is where the
 /// process launched, not where the eyes are. Returns false when the host will
 /// not say, leaving the frame where it was.
 #[cfg(target_os = "macos")]
-pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: Placement) -> bool {
+pub fn place_at_pointer(
+    window: HostWindow,
+    width: f32,
+    _height: f32,
+    placement: Placement,
+) -> bool {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_core_foundation::{CGPoint, CGRect};
@@ -386,12 +348,12 @@ pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: 
         // origin.y is the Dock's height on this screen — different on every
         // monitor once the Dock is not at the bottom of the primary one.
         let visible: CGRect = msg_send![chosen, visibleFrame];
+        // The pill is anchored by its bottom edge, which is the window frame's
+        // origin on this platform, so only the width enters the frame.
         let width = f64::from(width);
-        let height = f64::from(height);
         let x = visible.origin.x + (visible.size.width - width) / 2.0;
         let y = match placement {
             Placement::AboveDock => visible.origin.y + f64::from(crate::ui_iced::GAP_ABOVE_DOCK),
-            Placement::Centred => visible.origin.y + (visible.size.height - height) / 2.0,
         };
         let origin = CGPoint { x, y };
         let _: () = msg_send![ns_window, setFrameOrigin: origin];
@@ -402,101 +364,6 @@ pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: 
     // only from its own resize path, so the UI that owns it does the one-point
     // resize and back. See `ui/host_window.rs`.
     true
-}
-
-/// Hide the pill for the frames a display crossing needs.
-///
-/// The repair below lands a frame or three after the move, and until it does
-/// the window paints its old frame at the old display's scale — the halved, or
-/// doubled, pill. Rather than show that and correct it, the window is made
-/// transparent before it moves and becomes opaque again once the cached scale
-/// agrees with the screen it is on. Its alpha is the one thing here that does
-/// not touch key status, so a crossing never resigns key and never dismisses
-/// the pill.
-#[cfg(target_os = "macos")]
-pub fn begin_cross(window: HostWindow) {
-    set_alpha(window, 0.0);
-}
-
-/// Show the pill again once its frame and its scale agree.
-#[cfg(target_os = "macos")]
-pub fn reveal(window: HostWindow) {
-    set_alpha(window, 1.0);
-}
-
-#[cfg(target_os = "macos")]
-fn set_alpha(window: HostWindow, alpha: f64) {
-    use objc2::msg_send;
-    if let Some(ns_window) = window.ns_window() {
-        unsafe {
-            let _: () = msg_send![ns_window, setAlphaValue: alpha];
-        }
-    }
-}
-
-/// Whether GPUI's cached backing scale disagrees with the screen the window is
-/// on, with both numbers for the log.
-#[cfg(target_os = "macos")]
-pub fn scale_mismatch(window: HostWindow) -> Option<(f32, f32)> {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-
-    let ns_window = window.ns_window()?;
-    unsafe {
-        let screen: *mut AnyObject = msg_send![ns_window, screen];
-        if screen.is_null() {
-            return None;
-        }
-        let screen_scale: f64 = msg_send![screen, backingScaleFactor];
-        let screen_scale = screen_scale as f32;
-        let cached = window.scale();
-        ((cached - screen_scale).abs() > 0.01).then_some((cached, screen_scale))
-    }
-}
-
-/// Whether GPUI is painting at the wrong scale, and a warning when that state
-/// is first seen.
-///
-/// This is the one display bug that is invisible in the frame's geometry: the
-/// window is 300pt on a 1x display while every quad is drawn at 2x. It is
-/// repaired as soon as it is noticed, and the line exists so a report of a
-/// glitch can be matched to it instead of guessed at. Deduplicated the same way
-/// discovery failures are: the state is polled, the diagnosis is not printed on
-/// every poll.
-#[cfg(target_os = "macos")]
-pub fn watch_scale(window: HostWindow) -> bool {
-    static LAST: Mutex<Option<String>> = Mutex::new(None);
-
-    let mismatch = scale_mismatch(window);
-    let note = mismatch.map(|(cached, screen)| {
-        format!(
-            "display scale mismatch: the renderer is painting at {cached}x, the window's screen reports {screen}x"
-        )
-    });
-    let mut last = LAST.lock().unwrap_or_else(|error| error.into_inner());
-    if *last != note {
-        if let Some(note) = &note {
-            eprintln!("meliora-wisper: {note}");
-        }
-        *last = note;
-    }
-    mismatch.is_some()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn begin_cross(_window: HostWindow) {}
-
-#[cfg(not(target_os = "macos"))]
-pub fn reveal(_window: HostWindow) {}
-
-#[cfg(not(target_os = "macos"))]
-pub fn scale_mismatch(_window: HostWindow) -> Option<(f32, f32)> {
-    None
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn watch_scale(_window: HostWindow) -> bool {
-    false
 }
 
 /// Rebuild the drawable for the display the window is on now.
@@ -567,7 +434,6 @@ pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: 
         Placement::AboveDock => {
             f64::from(work.bottom) - height - f64::from(crate::ui_iced::GAP_ABOVE_DOCK) * scale
         }
-        Placement::Centred => f64::from(work.top) + (height_px - height) / 2.0,
     };
     let moved = unsafe {
         SetWindowPos(
@@ -592,164 +458,6 @@ pub fn place_at_pointer(
 ) -> bool {
     false
 }
-
-/// Whether the window and the pointer are on the same display.
-///
-/// A window that follows the pointer has to know when a move is needed; asking
-/// the window server every tick and re-placing unconditionally would drag a
-/// centred panel back to the middle while the pointer wanders on one screen.
-/// Both AppKit and Win32 compare the display under the cursor with the display
-/// the window is on; an unknown answer is "same", which leaves the frame alone.
-#[cfg(target_os = "macos")]
-pub fn on_pointer_display(window: HostWindow) -> bool {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_core_foundation::{CGPoint, CGRect};
-
-    let Some(ns_window) = window.ns_window() else {
-        return true;
-    };
-    unsafe {
-        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
-        let frame: CGRect = msg_send![ns_window, frame];
-        let center = CGPoint {
-            x: frame.origin.x + frame.size.width / 2.0,
-            y: frame.origin.y + frame.size.height / 2.0,
-        };
-        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-        if screens.is_null() {
-            return true;
-        }
-        let count: usize = msg_send![screens, count];
-        let mut pointer_screen: *mut AnyObject = std::ptr::null_mut();
-        let mut window_screen: *mut AnyObject = std::ptr::null_mut();
-        for index in 0..count {
-            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
-            if screen.is_null() {
-                continue;
-            }
-            let bounds: CGRect = msg_send![screen, frame];
-            let contains = |point: CGPoint| {
-                point.x >= bounds.origin.x
-                    && point.x < bounds.origin.x + bounds.size.width
-                    && point.y >= bounds.origin.y
-                    && point.y < bounds.origin.y + bounds.size.height
-            };
-            if contains(cursor) {
-                pointer_screen = screen;
-            }
-            if contains(center) {
-                window_screen = screen;
-            }
-        }
-        if pointer_screen.is_null() || window_screen.is_null() {
-            return true;
-        }
-        pointer_screen == window_screen
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub fn on_pointer_display(window: HostWindow) -> bool {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
-    };
-
-    let hwnd = window.hwnd();
-    let mut cursor = POINT { x: 0, y: 0 };
-    if unsafe { GetCursorPos(&mut cursor) } == 0 {
-        return true;
-    }
-    let pointer_monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
-    let window_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    pointer_monitor == window_monitor
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn on_pointer_display(_window: HostWindow) -> bool {
-    true
-}
-
-/// Whether the pointer is over the card, which sits bottom-centred in the
-/// window's fixed frame.
-///
-/// GPUI reports hover only while the window is key, and this pill is a
-/// non-activating panel that never becomes key: hover-in arrived and hover-out
-/// never did, so the pill stayed open after the pointer left. AppKit's mouse
-/// location and the window's frame are both screen points from the bottom left,
-/// so the check needs no coordinate conversion.
-#[cfg(target_os = "macos")]
-pub fn pointer_over_card(window: HostWindow, width: f32, height: f32) -> bool {
-    use objc2::msg_send;
-    use objc2_core_foundation::{CGPoint, CGRect};
-
-    let Some(ns_window) = window.ns_window() else {
-        return false;
-    };
-    unsafe {
-        let frame: CGRect = msg_send![ns_window, frame];
-        let cursor: CGPoint = msg_send![objc2::class!(NSEvent), mouseLocation];
-        let left = frame.origin.x + (frame.size.width - f64::from(width)) / 2.0;
-        let bottom = frame.origin.y;
-        cursor.x >= left
-            && cursor.x < left + f64::from(width)
-            && cursor.y >= bottom
-            && cursor.y < bottom + f64::from(height)
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn pointer_over_card(window: HostWindow, width: f32, height: f32) -> bool {
-    let Some((x, y)) = window.mouse else {
-        return false;
-    };
-    x >= 0.0 && y >= 0.0 && x < width && y < height
-}
-
-/// Let clicks outside the card reach the app behind the pill.
-///
-/// The window keeps a frame larger than the card so no native edge moves on
-/// hover, but that transparent margin still belongs to the window: a click
-/// aimed at an input field beside the pill landed on the pill instead. A window
-/// that ignores mouse events passes clicks straight through, so the margin is
-/// switched off whenever the pointer is not over the card.
-#[cfg(target_os = "macos")]
-pub fn set_click_through(window: HostWindow, through: bool) {
-    use objc2::msg_send;
-
-    let Some(ns_window) = window.ns_window() else {
-        return;
-    };
-    unsafe {
-        let _: () = msg_send![ns_window, setIgnoresMouseEvents: through];
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn set_click_through(_window: HostWindow, _through: bool) {}
-
-/// Bring the app forward. An accessory app's new window is created and drawn
-/// but cannot become key until the app is active — it looks painted and then
-/// ignores every click, which reads as a hung window.
-#[cfg(target_os = "macos")]
-pub fn activate() {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    unsafe {
-        // `NSApp activateIgnoringOtherApps:` is a no-op for an accessory app
-        // that is not frontmost; activating the running application is what
-        // makes the new window key, and a non-key window ignores every click.
-        let running: *mut AnyObject = msg_send![class!(NSRunningApplication), currentApplication];
-        // NSApplicationActivateIgnoringOtherApps
-        let _: bool = msg_send![running, activateWithOptions: 2usize];
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let _: () = msg_send![app, activateIgnoringOtherApps: true];
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn activate() {}
 
 /// Make this process a menu-bar agent: no Dock tile, no Cmd+Tab entry, no app
 /// menu. The bundle declares `LSUIElement`, but a plain `cargo run` binary has
@@ -797,84 +505,6 @@ pub fn remove_window_shadow() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn remove_window_shadow() {}
-
-/// How many points the Dock covers at the bottom of the primary display, so the
-/// pill can sit just above it instead of at a fixed distance that is wrong on
-/// every Dock but the tallest.
-///
-/// `NSScreen.visibleFrame` is the display minus the menu bar and the Dock: the
-/// Dock is the only one of those that grows from the bottom edge, so its
-/// `origin.y` *is* the Dock's height in points, and zero when the Dock is hidden
-/// or placed on a side. The first screen in `[NSScreen screens]` is the one
-/// with the menu bar, which is the display GPUI opens the pill on.
-#[cfg(target_os = "macos")]
-pub fn dock_inset() -> Option<f32> {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_core_foundation::CGRect;
-
-    unsafe {
-        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-        if screens.is_null() {
-            return None;
-        }
-        let count: usize = msg_send![screens, count];
-        if count == 0 {
-            return None;
-        }
-        let screen: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
-        if screen.is_null() {
-            return None;
-        }
-        let visible: CGRect = msg_send![screen, visibleFrame];
-        Some(visible.origin.y.max(0.0) as f32)
-    }
-}
-
-/// The taskbar's height at the bottom of the primary display, in points.
-///
-/// The work area is what Windows leaves after the taskbar, so the taskbar is
-/// the display's height minus the work area's bottom edge. A taskbar docked to a
-/// side or top leaves the bottom edge at the screen's, which measures zero and
-/// puts the pill where it belongs: just above the display's bottom edge.
-#[cfg(target_os = "windows")]
-pub fn dock_inset() -> Option<f32> {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SystemParametersInfoW, SPI_GETWORKAREA,
-    };
-
-    let mut work = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    // SPI_GETWORKAREA is documented by Win32 as returning the work area, and
-    // answers 0 (false) rather than raising when there is no display yet.
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            &mut work as *mut RECT as *mut core::ffi::c_void,
-            0,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    // SM_CYSCREEN: the primary display's height in physical pixels.
-    let height = unsafe { GetSystemMetrics(1) };
-    let covered = f64::from((height - work.bottom).max(0));
-    let scale = (f64::from(unsafe { GetDpiForSystem() }) / 96.0).max(1.0);
-    Some((covered / scale) as f32)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn dock_inset() -> Option<f32> {
-    None
-}
 
 /// Bring the app that was focused when the turn began back to the front.
 ///
@@ -999,19 +629,6 @@ fn read_clipboard() -> Option<String> {
     arboard::Clipboard::new()
         .ok()
         .and_then(|mut clipboard| clipboard.get_text().ok())
-}
-
-/// What is on the clipboard right now, if anything. Best-effort: `None`
-/// when the OS cannot answer, never a guess.
-pub fn peek_clipboard() -> Option<String> {
-    read_clipboard()
-}
-
-/// Copy `text` to the clipboard without sending a keystroke. The History
-/// panel uses this: it holds the focus, so a paste keystroke would land in
-/// Wisper itself instead of the app the user means.
-pub fn copy_text(text: &str) -> Result<(), String> {
-    write_clipboard(text).map_err(|e| format!("Wisper could not copy to the clipboard: {e}"))
 }
 
 fn write_clipboard(text: &str) -> Result<(), String> {
