@@ -460,23 +460,18 @@ pub fn place_at_pointer(
 }
 
 /// How large the user has set the system text, as a ratio of the default
-/// body size, so the pill's notice can grow with it. Read from AppKit's body
-/// font, which follows the Dynamic Type setting. Falls back to 1.0 when the
+/// body size, so the pill's notice can grow with it. Read from AppKit's system
+/// font size, which follows the text-size setting. Falls back to 1.0 when the
 /// host will not say.
 #[cfg(target_os = "macos")]
 pub fn text_scale() -> f32 {
-    use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     const DEFAULT_BODY_POINTS: f64 = 13.0;
     unsafe {
-        // NSFontTextStyleBody: the style that body copy scales with.
-        let style: *mut AnyObject =
-            msg_send![class!(NSString), stringWithUTF8String: c"NSFontTextStyleBody".as_ptr()];
-        let font: *mut AnyObject = msg_send![class!(NSFont), preferredFontForTextStyle: style];
-        if font.is_null() {
-            return 1.0;
-        }
-        let points: f64 = msg_send![font, pointSize];
+        // The system UI font size follows the user's text-size setting. AppKit
+        // has no `preferredFontForTextStyle:` class method (that is UIKit), so
+        // asking for it raises an Objective-C exception at startup.
+        let points: f64 = msg_send![class!(NSFont), systemFontSize];
         (points / DEFAULT_BODY_POINTS).max(1.0) as f32
     }
 }
