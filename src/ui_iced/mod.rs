@@ -554,11 +554,7 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
             state.fit()
         }
         Message::Follow => Task::batch([state.replace(), state.fit()]),
-        Message::Enter => {
-            state.hovering = true;
-            state.retarget();
-            state.set_click_through(false)
-        }
+        Message::Enter => Task::none(),
         Message::Exit => {
             state.hovering = false;
             state.hover_feature = None;
@@ -571,6 +567,14 @@ pub fn update(state: &mut Pill, message: Message) -> Task<Message> {
                 Some(Hit::Feature(feature)) => Some(feature),
                 _ => None,
             };
+            // Only the visible pill reacts: outside the card the window
+            // passes clicks through, so the margin never catches the pointer.
+            let over_card = state.card_rect().contains(point);
+            if over_card != state.hovering {
+                state.hovering = over_card;
+                state.retarget();
+                return state.set_click_through(!over_card);
+            }
             Task::none()
         }
         Message::Pressed => Task::none(),
