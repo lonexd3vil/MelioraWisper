@@ -32,36 +32,12 @@ pub fn of(handle: WindowHandle<'_>) -> HostWindow {
         }
         _ => {}
     }
-    HostWindow::new(native, native_scale(native))
+    HostWindow::new(native)
 }
 
 /// The backing scale of the window's screen. The host's scale probe is the only
 /// consumer, and no iced API answers it on the window thread, so it is read from
 /// AppKit directly.
-#[cfg(target_os = "macos")]
-fn native_scale(native: *mut core::ffi::c_void) -> f32 {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-
-    if native.is_null() {
-        return 1.0;
-    }
-    unsafe {
-        let window = native as *mut AnyObject;
-        let screen: *mut AnyObject = msg_send![window, screen];
-        if screen.is_null() {
-            return 1.0;
-        }
-        let scale: f64 = msg_send![screen, backingScaleFactor];
-        scale as f32
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn native_scale(_native: *mut core::ffi::c_void) -> f32 {
-    1.0
-}
-
 /// Run `f` with the window's handle, on the thread that owns it.
 pub fn with<T, F>(id: window::Id, f: F) -> Task<T>
 where
@@ -98,29 +74,4 @@ pub fn set_click_through(id: window::Id, through: bool) -> Task<()> {
     } else {
         window::disable_mouse_passthrough(id).map(|_: ()| ())
     }
-}
-
-/// The main display's visible frame, in points, with a top-left origin:
-/// `(width, height)`. The pill is placed by the host afterwards; this is only
-/// for the frame it is *created* at, so the first frame is already in the right
-/// place rather than jumping there.
-#[cfg(target_os = "macos")]
-pub fn primary_display() -> Option<(f32, f32)> {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_core_foundation::CGRect;
-
-    unsafe {
-        let screen: *mut AnyObject = msg_send![objc2::class!(NSScreen), mainScreen];
-        if screen.is_null() {
-            return None;
-        }
-        let frame: CGRect = msg_send![screen, frame];
-        Some((frame.size.width as f32, frame.size.height as f32))
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn primary_display() -> Option<(f32, f32)> {
-    None
 }
