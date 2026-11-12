@@ -19,6 +19,9 @@ path = "src/main.rs"
 # at launch instead of invoking `xcrun metal` during the build. Required on
 # machines without the Xcode Metal Toolchain component.
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+# The migration target: the pill and panels are being rebuilt on iced, which
+# draws through wgpu and owns its own layout and event loop.
+iced = { version = "0.13", features = ["canvas", "advanced", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Local capture for the transcribe-only route: CoreAudio on macOS, WASAPI on Windows.
