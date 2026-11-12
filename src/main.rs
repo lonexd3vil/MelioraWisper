@@ -63,8 +63,21 @@ fn main() -> iced::Result {
         store.clone(),
         sink.clone(),
     ));
-    let session = Arc::new(ExtensionSession::new(data_root.clone(), sink.clone()));
-    session.start();
+    // `MELIORA_WISPER_DEBUG` runs the pill without Meliora Desktop: no bridge
+    // session, and one sample notice so the pill's layout can be checked.
+    if std::env::var_os("MELIORA_WISPER_DEBUG").is_some() {
+        sink(UiEvent::Session(core::SessionState::Ready {
+            capabilities: Vec::new(),
+        }));
+        sink(UiEvent::Dictation(core::DictationEvent::Failed {
+            message:
+                "Debug notice: the pill grows to fit this text, including at a large text size."
+                    .to_string(),
+        }));
+    } else {
+        let session = Arc::new(ExtensionSession::new(data_root.clone(), sink.clone()));
+        session.start();
+    }
 
     ui_iced::install(receiver);
 
