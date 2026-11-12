@@ -109,3 +109,26 @@ A 3 500-line visual rewrite cannot be verified from a headless run. Landing it
 in one pass would put the product's only surface in a state nobody has seen,
 which is the opposite of the brief ("no janky UI, nothing glitched"). Each step
 above is reversible, and the old UI keeps working until step 7.
+
+## GPUI is gone
+
+`src/ui/` — the GPUI pill, the Settings/History window, the rasterising glyph
+cache and the SVG set — is deleted, along with the `gpui` dependency and `image`
+and `resvg`, which only those files used. `src/bin/iced_spike.rs` went too: the
+pill it proved is the pill that ships.
+
+The host lost 27 functions with it. They were not dead by accident: every one
+existed because GPUI cached a display's backing scale across a screen crossing,
+owned the app's hide, or needed a popup panel to be ordered out around Settings.
+iced has none of those problems — it does not cache a scale behind the app's
+back, hiding a window is `window::change_mode`, and the Settings window is not
+ported yet — so the whole crossing and panel dance went.
+
+Two things were kept by wiring them rather than deleting them: the pointer
+display is re-read on every summon, so the notch follows the eyes across
+monitors, and `host::place_at_pointer` still measures the Dock's inset instead of
+guessing a clearance.
+
+`#[allow(dead_code)]` is now scoped to `mod core;`, which is where the unported
+Settings/History helpers live. The pill and the host are checked for dead code
+on every build.
