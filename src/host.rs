@@ -390,7 +390,7 @@ pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: 
         let height = f64::from(height);
         let x = visible.origin.x + (visible.size.width - width) / 2.0;
         let y = match placement {
-            Placement::AboveDock => visible.origin.y + f64::from(crate::ui::GAP_ABOVE_DOCK),
+            Placement::AboveDock => visible.origin.y + f64::from(crate::ui_iced::GAP_ABOVE_DOCK),
             Placement::Centred => visible.origin.y + (visible.size.height - height) / 2.0,
         };
         let origin = CGPoint { x, y };
@@ -565,7 +565,7 @@ pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: 
     let x = f64::from(work.left) + (width_px - width) / 2.0;
     let y = match placement {
         Placement::AboveDock => {
-            f64::from(work.bottom) - height - f64::from(crate::ui::GAP_ABOVE_DOCK) * scale
+            f64::from(work.bottom) - height - f64::from(crate::ui_iced::GAP_ABOVE_DOCK) * scale
         }
         Placement::Centred => f64::from(work.top) + (height_px - height) / 2.0,
     };
