@@ -696,7 +696,7 @@ impl WisperApp {
                 Err(payload) => {
                     let reason = payload
                         .downcast_ref::<String>()
-                        .map(|value| value.clone())
+                        .cloned()
                         .or_else(|| {
                             payload
                                 .downcast_ref::<&str>()
