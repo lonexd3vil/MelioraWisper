@@ -15,7 +15,7 @@ rules) and `ui/pill.js` (`REST`, `HOVER`, `LIVE`, `NOTICE`), with the Dock gap i
 | | Pill | Settings |
 |---|---|---|
 | Native window | the card's own size, transparent, borderless | 560 × 620 pt, normal, transparent |
-| Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
+| Card | 68 × 20 rest · 212 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
 | Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
 | Kind | always-on-top, borderless (`redraw` off, mouse passthrough on the margin) | `Normal`, no titlebar, movable |
 
@@ -71,7 +71,7 @@ rounded card does not sit on an opaque rectangle.
 | State | Size | Contents |
 |---|---|---|
 | Rest | 68 × 20 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
-| Hover | 106 × 34 | the same mic plus clock and sliders, which unfurl out of it |
+| Hover | 212 × 34 | the same mic, then **History** and **Settings**, each an icon with its word, unfurling out of it |
 | Recording | 220 × 44 | state dot, a scrolling tape of the last second, the interim line's tail, ✓ and ✕ |
 | Polishing | 220 × 44 | the same card with the tape gathered into three bouncing dots |
 | Notice | 244 × 56 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
@@ -84,10 +84,24 @@ leave. A shape change resizes the frame under the pointer, which is the other
 reason the answer has to come from the cursor and not from the page. Hovering an option tints it and names it; clicking it does the
 thing:
 
-- **mic** — start hands-free recording (or finish a live turn).
-- **clock** — open Settings on the History tab.
-- **sliders** — open Settings on the General tab. (Sliders, not a gear: a
-  toothed ring collapses into a sunburst at 15pt.)
+- **mic** — start hands-free recording (or finish a live turn). It stays an
+  icon: it is the pill's own verb, and the one thing a person already knows.
+- **History** — open Settings on the History tab.
+- **Settings** — open Settings on the General tab.
+
+The two new options carry their words, because two unlabelled glyphs beside a
+microphone asked the reader to guess which was which. The word is laid out at
+full width from the first frame and fades in, so the card's expansion is the one
+animation; it cannot pop the layout halfway through it.
+
+The pill follows the pointer's **display**. A poll already runs every 33 ms to
+decide hover; it now also asks which monitor the cursor is on, and when that is
+not the one the pill sits on, it re-applies the card's logical size and re-runs
+the Dock-aware placement there. Re-applying the size matters: a display at a
+different scale factor otherwise draws the same card larger or smaller. A
+pointer that is over the pill is left alone — moving the window then would chase
+the cursor opening it. The window also joins every Space and is kept above other
+apps, so switching to another window or a full-screen app does not hide it.
 
 The waveform is a tape: 22 rounded columns, one for every 45 ms of the last
 second, the newest reading arriving at the right edge and the oldest sliding out
@@ -196,7 +210,8 @@ its chords reach the page, and it is a page rather than a native panel: the
 snapshot is data, and the window around it is `src/main.rs`.
 
 It opens on the tab it was asked for. Three ways in, one window: the pill's
-clock opens it on History, its sliders on General; the menu's rows do the same;
+History option opens it on History, its Settings option on General; the menu's
+rows do the same;
 `⌘,` and `⌘H` are the pill's own gestures. The tab arrives as
 `wisper://settings-tab`.
 
