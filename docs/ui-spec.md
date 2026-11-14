@@ -73,8 +73,8 @@ rounded card does not sit on an opaque rectangle.
 |---|---|---|
 | Rest | 68 × 20 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
 | Hover | 106 × 34 | the same mic plus clock and sliders, which unfurl out of it |
-| Recording | 220 × 44 | state dot, a scrolling tape of the last second, spacer, ✓ and ✕ |
-| Polishing | 220 × 44 | the same card with the tape folded into a spinning ring |
+| Recording | 220 × 44 | state dot, a scrolling tape of the last second, the interim line's tail, ✓ and ✕ |
+| Polishing | 220 × 44 | the same card with the tape gathered into three bouncing dots |
 | Notice | 244 × 56 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
 Hover is the pointer's own position over the frame, polled in Rust
@@ -90,9 +90,10 @@ thing:
 - **sliders** — open Settings on the General tab. (Sliders, not a gear: a
   toothed ring collapses into a sunburst at 15pt.)
 
-The waveform is a tape: one column for every 55 ms of the last 1.3 s, the newest
-reading arriving at the right edge and the oldest sliding out of the left. It is
-fed by this Mac's own microphone. While a turn is live the app meters the samples it is already
+The waveform is a tape: 22 rounded columns, one for every 45 ms of the last
+second, the newest reading arriving at the right edge and the oldest sliding out
+of the left, slid by the fraction of a slice already spent so motion is
+continuous. It is fed by this Mac's own microphone. While a turn is live the app meters the samples it is already
 capturing — an RMS with a 12 ms attack and a 180 ms release, plus five
 log-spaced bands from a filter bank — because a desktop that is not running its
 own voice session pushes flat levels, and a waveform has to answer the person
@@ -138,11 +139,16 @@ than in one frame. The dot left of the row is mint while the microphone reports
 speech or while the turn is hands-free, grey otherwise.
 
 When the words are handed off to be polished, the mic is closed and there is no
-signal left to draw, so the arc folds into a loading ring: the tape's own
-columns leave the row, travel onto a circle and shrink to dots, over 220 ms, and
-a single light orbits the ring at about a turn a second. It is the same 27
-columns — none is swapped in — so the fold is one movement out of the arc, and it
-unfolds the same way when a new turn starts.
+signal left to draw, so the row gives way to three dots that rise and settle out
+of step — Wispr Flow's own "working" state, and cheaper to read at 220 × 44 than
+a spinning ring. The bars stop where they are and the dots carry the movement, so
+the card never looks frozen between speaking and the paste.
+
+While the desktop sends partials, the tail of the interim line sits beside the
+tape in ink-2, cut at the front so the newest words are the readable ones. The
+tape gives up width only while there are words to show, so the card does not
+jump, and a partial is never pasted — the committed line comes from the finished
+clip.
 
 ## 4. Gestures
 
@@ -216,17 +222,18 @@ for a paste that just landed.
   an `overflow_hidden` row, and because the row stays centred the mic does not
   move while they come out.
 - Selection and press are instant; only shape changes animate.
-- The waveform moves on its own per-frame loop while a turn is live. Two clocks
-  run: the tape takes a reading every 55 ms and keeps it, and the live edge is
-  eased toward the meter every frame so a 60 Hz sample does not flicker a
-  three-point bar. The row is slid by the fraction of a slice spent, so motion
-  is continuous and a slice of travel is exactly one column — the reset to zero
-  lands where the tape already is. The fold into the ring runs on a third clock,
-  220 ms of exponential ease out of whatever the row was doing. Everything is
-  geometry resolved once per frame into absolute boxes: no canvas, no image, no
-  per-frame allocation beyond the 27 elements the row already had, and the meter
-  itself costs five biquads, one envelope and one 32 ms autocorrelation per
-  *sample batch*, not per frame.
+- The waveform moves on its own per-frame loop, and that loop only runs while
+  there is something to animate: a resting or hovered pill asks for no frames at
+  all, so the idle card costs nothing. Two clocks run while listening: the tape
+  takes a reading every 45 ms and keeps it, and every column is eased toward its
+  new height each frame (spring 0.3) so a 60 Hz sample cannot flicker a bar. The
+  row is slid by the fraction of a slice spent, so motion is continuous and a
+  slice of travel is exactly one column — writing `0` where the tape already is.
+  The dots take over on the same loop while the words are polished. The tape is
+  one canvas of 22 rounded bars with a glow on the live edge — no image and no
+  per-frame allocation beyond the row the round already has, and the meter itself
+  costs five biquads, one envelope and one 32 ms autocorrelation per *sample
+  batch*, not per frame.
 - Notices clear themselves after 2.5s.
 
 ## 7. Data boundary
