@@ -17,7 +17,7 @@ and renders; the desktop decides and speaks.
 > session, interim/final transcripts, Brain polish, dictionary + per-app
 > style + snippets, clipboard insertion with clipboard history, dictation
 > history and the risk signal are all wired to the real contract shapes. The
-> pill is a small notch: 68 × 20 at rest, 106 × 34 with the options out on
+> pill is a small notch: 68 × 20 at rest, 212 × 34 with the options out on
 > hover, a 220 × 44 waveform capsule with ✓ and ✕ while recording, 244 × 56 for a
 > notice. A human on macOS still needs to accept
 > the microphone prompt for Wispr, press the hotkey in a real app, and watch the
@@ -47,7 +47,9 @@ top edge, so it reads as a notch on the Dock instead of a banner over the
 desktop. It cannot sit on the display's bottom edge itself — the Dock owns a
 higher window level and would draw over it, which is how the first build placed
 a pill nobody could see. Hover it and the three options appear — dictate,
-history, settings — each named as you hover it.
+History and Settings, the last two carrying their names beside their icons.
+The pill follows the pointer's display, so it is there whichever screen you
+are working on, and it stays above other apps and on every Space.
 
 Press and **hold Ctrl+Space** to dictate; **release to polish + auto-paste**
 into the focused app. Settings → **Change** records a chord from your own
