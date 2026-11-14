@@ -401,15 +401,23 @@ fn host_window(_window: &WebviewWindow) -> Option<host::HostWindow> {
 /// What the page needs to draw its first frame: the chord's name, the user's
 /// text size, and this build's version.
 #[tauri::command]
-fn ready(wisper: tauri::State<'_, Arc<Wisper>>) -> serde_json::Value {
+fn ready(window: WebviewWindow, wisper: tauri::State<'_, Arc<Wisper>>) -> serde_json::Value {
     // The page's first call. If this never arrives the card did not run, which
     // is the one failure a transparent window cannot show you.
     #[cfg(debug_assertions)]
     eprintln!("meliora-wisper: the card is up");
+    // The pointer may already be resting on the pill when the page comes up —
+    // the poll has been running since setup, and its first `true` was emitted
+    // before anything was listening. Answering the question here is what makes
+    // the first hover of a session work, rather than the second.
+    let hover = host_window(&window)
+        .and_then(host::pointer_inside)
+        .unwrap_or(false);
     json!({
         "hotkey": wisper.hotkey.lock().map(|label| label.clone()).unwrap_or_default(),
         "scale": wisper.text_scale,
         "version": env!("CARGO_PKG_VERSION"),
+        "hover": hover,
     })
 }
 
