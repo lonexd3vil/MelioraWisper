@@ -211,29 +211,24 @@ pub enum Placement {
 /// answer to "which screen is the user on" — the primary display is where the
 /// process launched, not where the eyes are. Returns false when the host will
 /// not say, leaving the frame where it was.
+/// The visible area of the screen under the pointer — the display minus the
+/// menu bar and the Dock — in AppKit's points.
+///
+/// The pointer is the only honest answer to "which screen is the user on": the
+/// primary display is where the process launched, not where the eyes are.
 #[cfg(target_os = "macos")]
-pub fn place_at_pointer(
-    window: HostWindow,
-    width: f32,
-    _height: f32,
-    placement: Placement,
-) -> bool {
+fn pointer_visible_frame() -> Option<objc2_core_foundation::CGRect> {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_core_foundation::{CGPoint, CGRect};
 
-    let Some(ns_window) = window.ns_window() else {
-        return false;
-    };
     unsafe {
-        // Both spaces are AppKit's: points, origin bottom-left, y up.
         let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
         let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
         if screens.is_null() {
-            return false;
+            return None;
         }
         let count: usize = msg_send![screens, count];
-        let mut chosen: *mut AnyObject = std::ptr::null_mut();
         for index in 0..count {
             let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
             if screen.is_null() {
@@ -245,21 +240,43 @@ pub fn place_at_pointer(
                 && cursor.y >= frame.origin.y
                 && cursor.y < frame.origin.y + frame.size.height
             {
-                chosen = screen;
-                break;
+                // `visibleFrame` is the display minus the menu bar and the
+                // Dock, so its origin.y is the Dock's height on this screen —
+                // different on every monitor once the Dock is not at the
+                // bottom of the primary one.
+                return Some(msg_send![screen, visibleFrame]);
             }
         }
-        if chosen.is_null() {
-            return false;
-        }
-        // `visibleFrame` is the display minus the menu bar and the Dock, so its
-        // origin.y is the Dock's height on this screen — different on every
-        // monitor once the Dock is not at the bottom of the primary one.
-        let visible: CGRect = msg_send![chosen, visibleFrame];
+        None
+    }
+}
+
+/// Move a window onto the display the pointer is on.
+///
+/// iced can create a window at a size and origin but cannot move one
+/// afterwards, so this asks the host's window server directly: AppKit's
+/// `setFrameOrigin`, Win32's `SetWindowPos`. Returns false when the host will
+/// not say, leaving the frame where it was.
+#[cfg(target_os = "macos")]
+pub fn place_at_pointer(
+    window: HostWindow,
+    width: f32,
+    _height: f32,
+    placement: Placement,
+) -> bool {
+    use objc2::msg_send;
+    use objc2_core_foundation::CGPoint;
+
+    let Some(ns_window) = window.ns_window() else {
+        return false;
+    };
+    let Some(visible) = pointer_visible_frame() else {
+        return false;
+    };
+    unsafe {
         // The pill is anchored by its bottom edge, which is the window frame's
-        // origin on this platform, so only the width enters the frame.
-        let width = f64::from(width);
-        let x = visible.origin.x + (visible.size.width - width) / 2.0;
+        // origin on this platform, so only the width enters the origin.
+        let x = visible.origin.x + (visible.size.width - f64::from(width)) / 2.0;
         let y = match placement {
             Placement::AboveDock => visible.origin.y + f64::from(crate::GAP_ABOVE_DOCK),
         };
@@ -272,6 +289,91 @@ pub fn place_at_pointer(
     // only from its own resize path, so the UI that owns it does the one-point
     // resize and back. See `ui/host_window.rs`.
     true
+}
+
+/// Resize a window to the pill's card shape and place it, as one frame.
+///
+/// This is one call on purpose. A resize followed by a move is two frames the
+/// window server commits separately: AppKit holds a window's top-left corner
+/// still while its size changes, so a pill growing from 22 to 34 points first
+/// drops its bottom edge by 12 and is then pulled back up by the placement —
+/// the card appears to lurch down and snap back on every hover, and the
+/// reverse on the way out. Setting the whole frame at once keeps the bottom
+/// edge above the Dock, which is the edge the pill is anchored by.
+#[cfg(target_os = "macos")]
+pub fn resize_above_dock(window: HostWindow, width: f32, height: f32) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::Bool;
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    let Some(ns_window) = window.ns_window() else {
+        return false;
+    };
+    let Some(visible) = pointer_visible_frame() else {
+        return false;
+    };
+    let size = CGSize {
+        width: f64::from(width),
+        height: f64::from(height),
+    };
+    let frame = CGRect {
+        origin: CGPoint {
+            x: visible.origin.x + (visible.size.width - size.width) / 2.0,
+            y: visible.origin.y + f64::from(crate::GAP_ABOVE_DOCK),
+        },
+        size,
+    };
+    unsafe {
+        let _: () = msg_send![ns_window, setFrame: frame, display: Bool::YES];
+        resync_drawable(ns_window);
+    }
+    true
+}
+
+/// The same one-frame resize on Windows, where `SetWindowPos` takes position
+/// and size together and there is no second step to get wrong.
+#[cfg(target_os = "windows")]
+pub fn resize_above_dock(window: HostWindow, width: f32, height: f32) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetMonitorInfoW, MonitorFromPoint, SetWindowPos, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+
+    let hwnd = window.hwnd();
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return false;
+    }
+    let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return false;
+    }
+    let work = info.rcWork;
+    let scale = (f64::from(unsafe { GetDpiForWindow(hwnd) }) / 96.0).max(1.0);
+    let width = f64::from(width) * scale;
+    let height = f64::from(height) * scale;
+    let x = f64::from(work.left) + (f64::from(work.right - work.left) - width) / 2.0;
+    let y = f64::from(work.bottom) - height - f64::from(crate::GAP_ABOVE_DOCK) * scale;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x as i32,
+            y as i32,
+            width as i32,
+            height as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        ) != 0
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn resize_above_dock(_window: HostWindow, _width: f32, _height: f32) -> bool {
+    false
 }
 
 /// Rebuild the drawable for the display the window is on now.
