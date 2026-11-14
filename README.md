@@ -3,8 +3,11 @@
 Dictate anywhere. Press the summon hotkey, speak, release — clean, formatted
 text lands in whatever app has focus.
 
-**Rust + iced** — the pill, the waveform, the transcript and every pixel are
-drawn by Zed's GPU toolkit. There is no WebView and no second speech engine:
+**Rust + Tauri** — the pill is a transparent, always-on-top window whose card is
+`ui/`: HTML, CSS and one canvas, rendered by the platform's own webview
+(WKWebView on macOS, WebView2 on Windows), with no bundler, no npm step and no
+remote origin. Rust owns the microphone, the desktop bridge, the hotkey, the
+menu-bar item and the paste keystroke; there is no second speech engine:
 Wispr records locally, then sends the finished clip to Meliora Desktop for
 transcription and the polish model over the loopback extensions API
 (`meliora-extensions.json`, protocol 2, per-launch token). This app captures
@@ -14,8 +17,9 @@ and renders; the desktop decides and speaks.
 > session, interim/final transcripts, Brain polish, dictionary + per-app
 > style + snippets, clipboard insertion with clipboard history, dictation
 > history and the risk signal are all wired to the real contract shapes. The
-> pill is a small notch: 64 × 18 at rest, options on hover, a 168 × 38
-> waveform capsule with ✓ and ✕ while recording. A human on macOS still needs to accept
+> pill is a small notch: 68 × 20 at rest, 106 × 34 with the options out on
+> hover, a 220 × 44 waveform capsule with ✓ and ✕ while recording, 244 × 56 for a
+> notice. A human on macOS still needs to accept
 > the microphone prompt for Wispr, press the hotkey in a real app, and watch the
 > paste land.
 
@@ -145,11 +149,15 @@ view.
 Layout
 
 ```
-src/main.rs          builds the core, opens the pill, pumps core → view events
-src/host.rs          hotkey, tray, clipboard save/copy, paste keystroke
-src/ui_iced/mod.rs        the notch pill: four states, tape, buttons, verbs
-src/ui_iced/wave.rs       the tape's pure geometry
-src/ui_iced/host_adapter.rs iced window handle → the handle `host` takes
+src/main.rs          builds the core, opens both windows, pumps core → page events
+src/tray.rs          the menu-bar glyph, drawn as alpha coverage at runtime
+src/host.rs          hotkey, Dock-aware placement, clipboard save/copy, paste
+ui/index.html        the pill's markup: options, live tape, notice
+ui/pill.css          the four shapes, ink and material
+ui/pill.js           shapes, the tape canvas, gestures, core events
+ui/menu.html         the popover under the menu-bar item
+ui/base.css          tokens and the card both windows share
+tauri.conf.json      window config: local assets only, no remote origin
 src/core/mod.rs      EventSink / UiEvent, data_root / store_dir
 src/core/bridge.rs   discovery + pid check + health gate + voice/inference calls
 src/core/session.rs  single event socket, hello frame, risk signal
