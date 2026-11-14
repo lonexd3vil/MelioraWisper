@@ -381,6 +381,8 @@ fn menu(item: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) 
         "history" | "settings" => notice(&handle, "Settings are moving to the new window", false),
         "clear" => clear_history(&handle, &state),
         "quit" => handle.exit(0),
+        // Esc closes the popover: the window is already hidden above.
+        "close" => {}
         other => eprintln!("meliora-wisper: unknown menu item '{other}'"),
     }
 }
