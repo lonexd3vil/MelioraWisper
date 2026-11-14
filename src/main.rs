@@ -1,40 +1,79 @@
-//! MelioraWisper, as a native iced application.
+//! MelioraWisper, as a Tauri application.
 //!
-//! The window is a notch, not a panel: one fixed 300 × 64 transparent frame at
-//! the bottom of the display, just above the Dock, in which the pill grows from
-//! a 68 × 20 capsule to a 244 × 56 notice. The core owns the desktop bridge and
-//! the dictation turn; this file builds the objects, opens the window and hands
-//! the core's events to the pill.
+//! The window is a notch, not a panel: one transparent borderless frame, sized
+//! to the card it draws, at the bottom of the display just above the Dock. The
+//! pill grows from a 68 × 20 capsule to the options (106 × 34), to a live
+//! waveform with ✓ and ✕ (220 × 44), to a notice (244 × 56); the native window
+//! follows the card, bottom-anchored, so the notch never drifts.
 //!
-//! The iced view lives in `src/ui_iced`: `wave.rs` is the tape's pure geometry,
-//! `host_adapter.rs` turns an iced window handle into the handle `host` takes,
-//! and `mod.rs` is the pill itself.
+//! Rust owns everything that is not a pixel — the hotkey, the microphone, the
+//! desktop bridge, and the paste keystroke. The card is `ui/`: HTML, CSS and one
+//! canvas, rendered by the platform webview, driven by `wisper://` events and
+//! answering with `invoke` commands. The token never enters the webview, so a
+//! compromised page cannot reach the desktop with this app's credential.
 
-// The Settings/History window is the last surface still living in `src/ui`, and
-// it is not compiled while it is ported onto iced. The core calls that only that
-// window makes therefore look dead from this binary; they are not. Remove this
-// allow with the port (see `docs/iced-migration.md`).
-
-// The Settings and History surfaces are the last increment of the iced port
-// (docs/iced-migration.md): the clipboard, history and model helpers exist for
-// them, so `core` is the one module with no caller the compiler can see yet.
-// The app, the pill and the host are checked for dead code.
+// The Settings and History surfaces are not ported onto the Tauri window yet:
+// the clipboard, history and model helpers exist for them, so `core` is the one
+// module with no caller the compiler can see. The app, the pill and the host are
+// checked for dead code.
 #[allow(dead_code)]
 mod core;
 mod host;
-mod ui_iced;
+mod tray;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use iced::window;
-use iced::{Point, Size};
+use serde_json::json;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
-use crate::core::dictation::DictationManager;
+use crate::core::clipboard::ClipboardHistory;
+use crate::core::dictation::{history_text, DictationManager, TurnPhase};
+use crate::core::history::History;
 use crate::core::session::ExtensionSession;
-use crate::core::{EventSink, UiEvent};
-use crate::ui_iced::{Message, Pill};
+use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
 
-fn main() -> iced::Result {
+const PILL: &str = "pill";
+const MENU: &str = "menu";
+
+/// The gap above the Dock, and what to assume when the host cannot measure it.
+const GAP_ABOVE_DOCK: f32 = 10.;
+
+/// The card's largest corner: the notice, before the text size is applied.
+const MENU_WIDTH: f64 = 232.;
+const MENU_HEIGHT: f64 = 186.;
+
+/// The staged words a ✓ or Enter pastes, and the app the turn started in.
+///
+/// The words are kept here, in Rust, rather than in the page: the page draws
+/// them, but the paste is a keystroke into another application and that
+/// decision never leaves this process.
+#[derive(Default)]
+struct Turn {
+    interim: String,
+    polished: String,
+    app: String,
+    pasted: bool,
+    fallback: bool,
+    chunked: bool,
+}
+
+struct Wisper {
+    dictation: Arc<DictationManager>,
+    store: PathBuf,
+    sink: EventSink,
+    turn: Mutex<Turn>,
+    tray: Mutex<Option<tauri::tray::TrayIcon>>,
+    hotkey: Mutex<String>,
+    text_scale: f32,
+}
+
+fn main() {
     // Menu-bar agent, not a Dock app: a dev `cargo run` should look like the
     // shipped bundle, which carries LSUIElement.
     host::hide_from_dock();
@@ -42,7 +81,7 @@ fn main() -> iced::Result {
     let data_root = core::data_root();
     let store = core::store_dir();
 
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
+    let (sender, receiver) = std::sync::mpsc::channel::<UiEvent>();
     let sink: EventSink = Arc::new(move |event| {
         let _ = sender.send(event);
     });
@@ -54,64 +93,537 @@ fn main() -> iced::Result {
         .first()
         .map(|state| state.label.clone())
         .unwrap_or_default();
-    if !host::install_tray(&hotkey_label, sink.clone()) {
-        eprintln!("meliora-wisper: the menu-bar item was refused; the pill is the only way in");
-    }
 
     let dictation = Arc::new(DictationManager::new(
         data_root.clone(),
         store.clone(),
         sink.clone(),
     ));
-    // `MELIORA_WISPER_DEBUG` runs the pill without Meliora Desktop: no bridge
-    // session, and one sample notice so the pill's layout can be checked.
-    if std::env::var_os("MELIORA_WISPER_DEBUG").is_some() {
-        sink(UiEvent::Session(core::SessionState::Ready {
-            capabilities: Vec::new(),
+
+    let wisper = Arc::new(Wisper {
+        dictation: dictation.clone(),
+        store,
+        sink: sink.clone(),
+        turn: Mutex::new(Turn::default()),
+        tray: Mutex::new(None),
+        hotkey: Mutex::new(hotkey_label.clone()),
+        text_scale: host::text_scale(),
+    });
+
+    tauri::Builder::default()
+        .manage(wisper.clone())
+        .invoke_handler(tauri::generate_handler![
+            ready, card, gesture, menu, quit
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            install_tray(&handle, &wisper, &hotkey_label);
+            open_pill(&handle, &wisper);
+            open_menu(&handle);
+
+            // The core reports through its sink; this is the one thread that
+            // turns those events into page events and OS work.
+            spawn_core_pump(handle.clone(), wisper.clone(), receiver);
+            spawn_hover_poll(handle.clone());
+
+            // `MELIORA_WISPER_DEBUG` runs the pill without Meliora Desktop: no
+            // bridge session, and one sample notice so the card's layout can be
+            // checked on its own.
+            if std::env::var_os("MELIORA_WISPER_DEBUG").is_some() {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let _ = handle.emit(
+                        "wisper://notice",
+                        json!({
+                            "text": "Debug notice: the pill grows to fit this text, including at a large text size.",
+                            "bad": false,
+                        }),
+                    );
+                });
+            } else {
+                let session = Arc::new(ExtensionSession::new(data_root.clone(), sink.clone()));
+                session.start();
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // The popover closes itself the moment it is not the frontmost
+            // thing: a menu left behind on screen is a button nobody can use.
+            if window.label() == MENU {
+                if let tauri::WindowEvent::Focused(false) = event {
+                    let _ = window.hide();
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("MelioraWisper could not start");
+}
+
+// ---------- windows --------------------------------------------------------
+
+/// The pill: transparent, borderless, always on top, and only as large as the
+/// card it draws.
+fn open_pill(handle: &AppHandle, wisper: &Arc<Wisper>) {
+    let built = WebviewWindowBuilder::new(handle, PILL, WebviewUrl::App("index.html".into()))
+        .title("MelioraWisper")
+        .inner_size(68., 20.)
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build();
+    let Ok(window) = built else {
+        eprintln!("meliora-wisper: the pill window was refused");
+        return;
+    };
+    if let Some(native) = host_window(&window) {
+        host::clear_backdrop(&native);
+    }
+    host::remove_window_shadow();
+    place(&window, 68., 20.);
+    let _ = window.show();
+    let _ = wisper;
+}
+
+/// The menu-bar popover. It is drawn by the page, not by AppKit: an `NSMenu`
+/// attached to the status item is presented from a zero-height frame on this
+/// macOS and lands above the top of the screen, invisible.
+fn open_menu(handle: &AppHandle) {
+    let built = WebviewWindowBuilder::new(handle, MENU, WebviewUrl::App("menu.html".into()))
+        .title("MelioraWisper")
+        .inner_size(MENU_WIDTH, MENU_HEIGHT)
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(true)
+        .visible(false)
+        .build();
+    let Ok(window) = built else {
+        eprintln!("meliora-wisper: the menu window was refused");
+        return;
+    };
+    if let Some(native) = host_window(&window) {
+        host::clear_backdrop(&native);
+    }
+    host::remove_window_shadow();
+}
+
+fn install_tray(handle: &AppHandle, wisper: &Arc<Wisper>, hotkey_label: &str) {
+    let built = TrayIconBuilder::with_id("wisper")
+        .icon(tray::image())
+        .icon_as_template(true)
+        .tooltip(format!("MelioraWisper — {hotkey_label}"))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                // The event's rect reaches us in whichever space the platform
+                // reported; split it so the anchor is physical and unscaled.
+                let (x, y, height) = match (rect.position, rect.size) {
+                    (tauri::Position::Physical(position), tauri::Size::Physical(size)) => {
+                        (position.x as f64, position.y as f64, size.height as f64)
+                    }
+                    (tauri::Position::Logical(position), tauri::Size::Logical(size)) => {
+                        (position.x, position.y, size.height)
+                    }
+                    (position, size) => {
+                        let position = position.to_physical(1.0);
+                        let size = size.to_physical(1.0);
+                        (position.x, position.y, size.height)
+                    }
+                };
+                show_menu(tray.app_handle(), x, y, height);
+            }
+        })
+        .build(handle);
+    match built {
+        Ok(item) => {
+            if let Ok(mut slot) = wisper.tray.lock() {
+                *slot = Some(item);
+            }
+        }
+        Err(error) => {
+            eprintln!("meliora-wisper: the menu-bar item was refused: {error}");
+        }
+    }
+}
+
+/// Place the popover under the item, from the rect the click itself carries:
+/// the item's own frame is not available, and the rect is the only honest
+/// anchor. Clamped so a menu-bar item at the right edge does not open a menu
+/// half off the screen.
+fn show_menu(handle: &AppHandle, x: f64, y: f64, height: f64) {
+    let Some(menu) = handle.get_webview_window(MENU) else {
+        return;
+    };
+    let scale = menu.scale_factor().unwrap_or(1.0).max(1.0);
+    let mut left = x;
+    if let Ok(Some(monitor)) = handle.primary_monitor() {
+        let width = monitor.size().width as f64;
+        let right = left + MENU_WIDTH * scale;
+        if right > width {
+            left = (width - MENU_WIDTH * scale).max(0.0);
+        }
+    }
+    let _ = menu.set_position(PhysicalPosition::new(
+        left as i32,
+        (y + height).round() as i32,
+    ));
+    let _ = menu.show();
+    let _ = menu.set_focus();
+}
+
+/// Move the pill onto the display the pointer is on, bottom-centred above the
+/// Dock. The measurement is the host's: `visibleFrame` on macOS, the work area
+/// on Windows.
+fn place(window: &WebviewWindow, width: f64, height: f64) {
+    if let Some(native) = host_window(window) {
+        host::place_at_pointer(
+            native,
+            width as f32,
+            height as f32,
+            host::Placement::AboveDock,
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn host_window(window: &WebviewWindow) -> Option<host::HostWindow> {
+    window.ns_window().ok().map(host::HostWindow::new)
+}
+
+#[cfg(target_os = "windows")]
+fn host_window(window: &WebviewWindow) -> Option<host::HostWindow> {
+    window
+        .hwnd()
+        .ok()
+        .map(|handle| host::HostWindow::new(handle.0.cast()))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn host_window(_window: &WebviewWindow) -> Option<host::HostWindow> {
+    None
+}
+
+// ---------- commands -------------------------------------------------------
+
+/// What the page needs to draw its first frame: the chord's name, the user's
+/// text size, and this build's version.
+#[tauri::command]
+fn ready(wisper: tauri::State<'_, Arc<Wisper>>) -> serde_json::Value {
+    json!({
+        "hotkey": wisper.hotkey.lock().map(|label| label.clone()).unwrap_or_default(),
+        "scale": wisper.text_scale,
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// The page measured its card and asks the window to be exactly that.
+#[tauri::command]
+fn card(window: WebviewWindow, width: f64, height: f64) {
+    let width = width.clamp(40., 420.);
+    let height = height.clamp(18., 120.);
+    let _ = window.set_size(LogicalSize::new(width, height));
+    place(&window, width, height);
+}
+
+/// One gesture from the card: a click, a key, or the menu.
+#[tauri::command]
+fn gesture(verb: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) {
+    let state = wisper.inner().clone();
+    match verb.as_str() {
+        "dictate" => {
+            record_target(&state);
+            state.dictation.toggle();
+        }
+        "press" => {
+            record_target(&state);
+            state.dictation.press();
+        }
+        "release" => state.dictation.release(),
+        "toggle" => {
+            record_target(&state);
+            state.dictation.toggle();
+        }
+        "commit" => commit(&handle, &state),
+        "discard" => discard(&handle, &state),
+        "history" => notice(&handle, "History is moving to the new window", false),
+        "settings" => notice(&handle, "Settings are moving to the new window", false),
+        "clear" => clear_history(&handle, &state),
+        other => eprintln!("meliora-wisper: unknown gesture '{other}'"),
+    }
+}
+
+/// A row from the drawn menu-bar popover.
+#[tauri::command]
+fn menu(item: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) {
+    if let Some(menu) = handle.get_webview_window(MENU) {
+        let _ = menu.hide();
+    }
+    let state = wisper.inner().clone();
+    match item.as_str() {
+        "dictate" => {
+            record_target(&state);
+            state.dictation.toggle();
+        }
+        "history" | "settings" => notice(&handle, "Settings are moving to the new window", false),
+        "clear" => clear_history(&handle, &state),
+        "quit" => handle.exit(0),
+        other => eprintln!("meliora-wisper: unknown menu item '{other}'"),
+    }
+}
+
+#[tauri::command]
+fn quit(handle: AppHandle) {
+    handle.exit(0);
+}
+
+// ---------- the turn -------------------------------------------------------
+
+fn notice(handle: &AppHandle, text: &str, bad: bool) {
+    let _ = handle.emit("wisper://notice", json!({ "text": text, "bad": bad }));
+}
+
+fn record_target(wisper: &Wisper) {
+    host::refresh_frontmost();
+    wisper.dictation.set_target(host::frontmost_app());
+}
+
+fn commit(handle: &AppHandle, wisper: &Arc<Wisper>) {
+    match wisper.dictation.phase() {
+        TurnPhase::Listening => wisper.dictation.finish(),
+        TurnPhase::Polishing => {}
+        _ => paste_current(handle, wisper),
+    }
+}
+
+fn discard(handle: &AppHandle, wisper: &Arc<Wisper>) {
+    match wisper.dictation.phase() {
+        TurnPhase::Listening | TurnPhase::Polishing => wisper.dictation.cancel(),
+        _ => {
+            wisper.turn.lock().map(|mut t| t.polished.clear()).ok();
+            notice(handle, "Nothing to discard", false);
+        }
+    }
+}
+
+fn clear_history(handle: &AppHandle, wisper: &Arc<Wisper>) {
+    History::new(&wisper.store).clear();
+    ClipboardHistory::new(&wisper.store).clear();
+    notice(handle, "History cleared", false);
+}
+
+/// Paste the staged text into the app the turn started in.
+///
+/// Runs on a worker: bringing the target forward and sending the keystroke are
+/// both blocking OS calls, and the card must keep painting while they happen.
+/// Focus is waited for and its answer believed — a target that never comes
+/// forward gets no keystroke, because typing into whichever window does have
+/// focus is worse than leaving the words on the clipboard.
+fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
+    let staged = {
+        let Ok(mut turn) = wisper.turn.lock() else {
+            return;
+        };
+        if turn.polished.trim().is_empty() {
+            drop(turn);
+            notice(handle, "Nothing to paste — dictate first", true);
+            return;
+        }
+        if turn.pasted {
+            return;
+        }
+        turn.pasted = true;
+        (
+            turn.polished.clone(),
+            turn.interim.clone(),
+            turn.app.clone(),
+            turn.pasted,
+        )
+    };
+    let (text, interim, app, _) = staged;
+    let store = wisper.store.clone();
+    let sink = wisper.sink.clone();
+    let dictation = wisper.dictation.clone();
+    std::thread::spawn(move || {
+        let delivered = host::bring_forward(&app, 700);
+        std::thread::sleep(Duration::from_millis(90));
+        let inserted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host::insert_text(&text, delivered)
         }));
-        sink(UiEvent::Dictation(core::DictationEvent::Failed {
-            message:
-                "Debug notice: the pill grows to fit this text, including at a large text size."
-                    .to_string(),
-        }));
-    } else {
-        let session = Arc::new(ExtensionSession::new(data_root.clone(), sink.clone()));
-        session.start();
+        let displaced = match inserted {
+            Ok(Ok(displaced)) => displaced,
+            Ok(Err(message)) => {
+                sink(UiEvent::Dictation(DictationEvent::Failed { message }));
+                return;
+            }
+            Err(_) => {
+                sink(UiEvent::Dictation(DictationEvent::Failed {
+                    message: "Wisper could not paste the words".to_string(),
+                }));
+                return;
+            }
+        };
+        let mut history = History::new(&store);
+        history.push(history_text(&interim, &text), app);
+        ClipboardHistory::record(&store, displaced, &text);
+        let _ = dictation.since_stop_requested();
+        if delivered {
+            sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
+        } else {
+            sink(UiEvent::Dictation(DictationEvent::Failed {
+                message: "Copied — the app did not come forward. Press ⌘V to paste.".to_string(),
+            }));
+        }
+    });
+}
+
+// ---------- the core's events ----------------------------------------------
+
+fn spawn_core_pump(
+    handle: AppHandle,
+    wisper: Arc<Wisper>,
+    receiver: std::sync::mpsc::Receiver<UiEvent>,
+) {
+    std::thread::Builder::new()
+        .name("wisper-pump".into())
+        .spawn(move || {
+            while let Ok(event) = receiver.recv() {
+                on_core_event(&handle, &wisper, event);
+            }
+        })
+        .ok();
+}
+
+/// The one place that decides what a turn means: what the page is told, and
+/// what OS work it starts. The page never pastes; it asks for `commit`.
+fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
+    match &event {
+        UiEvent::Dictation(DictationEvent::Listening) => {
+            if let Ok(mut turn) = wisper.turn.lock() {
+                *turn = Turn::default();
+            }
+        }
+        UiEvent::Dictation(DictationEvent::Polishing { raw }) => {
+            if let Ok(mut turn) = wisper.turn.lock() {
+                turn.interim = raw.clone();
+            }
+            let manager = wisper.dictation.clone();
+            let raw = raw.clone();
+            // The polish is a blocking round trip to the Brain, so it runs on a
+            // worker with the app the turn started in; the card keeps painting
+            // and hears the answer as another event.
+            std::thread::spawn(move || {
+                let recorded = manager.target();
+                let app = if recorded.is_empty() {
+                    host::frontmost_app()
+                } else {
+                    recorded
+                };
+                manager.on_final(raw, app, false);
+            });
+        }
+        UiEvent::Dictation(DictationEvent::Ready {
+            raw,
+            polished,
+            app,
+            fallback,
+            chunked,
+        }) => {
+            if let Ok(mut turn) = wisper.turn.lock() {
+                turn.interim = raw.clone();
+                turn.polished = polished.clone();
+                turn.app = app.clone();
+                turn.pasted = false;
+                turn.fallback = *fallback;
+                turn.chunked = *chunked;
+            }
+            paste_current(handle, wisper);
+        }
+        UiEvent::Dictation(DictationEvent::Pasted { text }) => {
+            if let Ok(mut turn) = wisper.turn.lock() {
+                turn.polished = text.clone();
+                turn.app.clear();
+            }
+        }
+        UiEvent::Dictation(DictationEvent::Cancelled) => {
+            if let Ok(mut turn) = wisper.turn.lock() {
+                turn.polished.clear();
+            }
+        }
+        UiEvent::Shell(ShellEvent::Press) | UiEvent::Shell(ShellEvent::Toggle) => {
+            record_target(wisper);
+        }
+        UiEvent::Shell(ShellEvent::HotkeysChanged) => {
+            let states = host::states();
+            if let Some(primary) = states.first() {
+                if let Ok(mut label) = wisper.hotkey.lock() {
+                    *label = primary.label.clone();
+                }
+                if let Ok(slot) = wisper.tray.lock() {
+                    if let Some(item) = slot.as_ref() {
+                        let _ =
+                            item.set_tooltip(Some(format!("MelioraWisper — {}", primary.label)));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 
-    ui_iced::install(receiver);
+    if matches!(event, UiEvent::Shell(ShellEvent::Quit)) {
+        handle.exit(0);
+        return;
+    }
+    // The page draws the pill from these: levels, interim words, the turn's
+    // phase, and the session's gate.
+    let _ = handle.emit("wisper://event", &event);
+}
 
-    let core = ui_iced::Core { dictation, store };
-    let pill = Pill::new(core, sink, hotkeys);
+// ---------- hover ----------------------------------------------------------
 
-    iced::application("MelioraWisper", ui_iced::update, ui_iced::view)
-        .theme(|_| ui_iced::clear_theme())
-        .subscription(ui_iced::subscription)
-        .window(window::Settings {
-            transparent: true,
-            decorations: false,
-            level: window::Level::AlwaysOnTop,
-            // Resizable, so the frame can be fitted to the card it draws. It
-            // has no decorations, so there is no edge to drag.
-            resizable: true,
-            size: Size::new(ui_iced::WINDOW_W, ui_iced::WINDOW_H),
-            // Bottom centre, clear of the Dock. The host re-places it on the
-            // display the pointer is on the moment the window exists; this only
-            // decides where the very first frame appears so it does not flash
-            // somewhere else.
-            position: window::Position::SpecificWith(|window, monitor| {
-                Point::new(
-                    (monitor.width - window.width) / 2.0,
-                    monitor.height - window.height - 120.0,
-                )
-            }),
-            ..window::Settings::default()
+/// Hover is polled, not trusted to the page's enter/leave events: this is a
+/// non-activating window, and a pointer that leaves without the window ever
+/// becoming key does not always produce a leave. The poll also keeps the pill
+/// honest when the window is resized under the pointer by a shape change.
+fn spawn_hover_poll(handle: AppHandle) {
+    std::thread::Builder::new()
+        .name("wisper-hover".into())
+        .spawn(move || {
+            let mut last: Option<bool> = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(33));
+                let Some(window) = handle.get_webview_window(PILL) else {
+                    continue;
+                };
+                let (Ok(position), Ok(size), Ok(cursor)) = (
+                    window.outer_position(),
+                    window.outer_size(),
+                    handle.cursor_position(),
+                ) else {
+                    continue;
+                };
+                let inside = cursor.x >= f64::from(position.x)
+                    && cursor.y >= f64::from(position.y)
+                    && cursor.x < f64::from(position.x) + f64::from(size.width)
+                    && cursor.y < f64::from(position.y) + f64::from(size.height);
+                if last != Some(inside) {
+                    last = Some(inside);
+                    let _ = handle.emit("wisper://hover", inside);
+                }
+            }
         })
-        .antialiasing(true)
-        .run_with(move || {
-            // The window's id is only known once it exists; until then the host
-            // cannot be told where to put it.
-            let task = window::get_latest().map(Message::Window);
-            (pill, task)
-        })
+        .ok();
 }
