@@ -52,7 +52,7 @@ not here. This repo consumes them; it does not reinterpret them.
   string. A `Debug` that prints it fails review.
 - **The pill is a notch, not a panel.** One transparent borderless window,
   bottom-centre, sitting 10pt above the Dock's measured top edge, sized to the
-  card it draws: 68 × 20 at rest, 106 × 34 on hover (dictate · history ·
+  card it draws: 68 × 20 at rest, 212 × 34 on hover (dictate · history ·
   settings), 220 × 44 while recording (waveform + ✓/✕, folded into a loading
   ring while the words are polished), 244 × 56 for a notice. Shape changes tween
   over 200ms and the window follows the card, growing at once and shrinking
@@ -74,7 +74,7 @@ not here. This repo consumes them; it does not reinterpret them.
 - **Page content is text.** Placeholder, notice and transcript strings enter
   the DOM through `textContent`, never `innerHTML`. The pill's shapes are
   chosen from the app's own constants, not from dictation.
-- **Icons are inline SVG strokes.** The mic, clock, sliders, ✓ and ✕ are
+- **Icons are inline SVG strokes.** The mic, History's clock, Settings' sliders, ✓ and ✕ are
   `stroke="currentColor"` paths at 15–17pt in `ui/index.html`: they scale with
   the display, inherit the ink token, and add no asset or bitmap step.
 - **Insertion is explicit and reversible.** A paste happens only after a
