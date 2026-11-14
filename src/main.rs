@@ -74,6 +74,11 @@ struct Wisper {
     /// The desktop's state sentence, kept here because the Settings window
     /// prints it and must not derive its own answer.
     status: Mutex<(String, bool)>,
+    /// The card's size in points, as the page last measured it. Moving the
+    /// window to a display with a different scale factor keeps the *physical*
+    /// size, so the pill would draw bigger or smaller there unless the logical
+    /// size is re-applied after the move.
+    card_size: Mutex<(f64, f64)>,
     text_scale: f32,
 }
 
@@ -112,6 +117,7 @@ fn main() {
         tray: Mutex::new(None),
         hotkey: Mutex::new(hotkey_label.clone()),
         status: Mutex::new(("Waiting for Meliora…".to_string(), false)),
+        card_size: Mutex::new((68., 20.)),
         text_scale: host::text_scale(),
     });
 
@@ -201,6 +207,10 @@ fn open_pill(handle: &AppHandle, wisper: &Arc<Wisper>) {
         host::clear_backdrop(&native);
     }
     host::remove_window_shadow();
+    // Every Space, including the full-screen space of another app: a pill that
+    // vanishes when the person switches windows is not a pill you can use.
+    let _ = window.set_visible_on_all_workspaces(true);
+    let _ = window.set_always_on_top(true);
     place(&window, 68., 20.);
     let _ = window.show();
     let _ = wisper;
@@ -405,9 +415,12 @@ fn ready(wisper: tauri::State<'_, Arc<Wisper>>) -> serde_json::Value {
 
 /// The page measured its card and asks the window to be exactly that.
 #[tauri::command]
-fn card(window: WebviewWindow, width: f64, height: f64) {
+fn card(window: WebviewWindow, width: f64, height: f64, wisper: tauri::State<'_, Arc<Wisper>>) {
     let width = width.clamp(40., 420.);
     let height = height.clamp(18., 120.);
+    if let Ok(mut size) = wisper.card_size.lock() {
+        *size = (width, height);
+    }
     let _ = window.set_size(LogicalSize::new(width, height));
     place(&window, width, height);
 }
@@ -799,6 +812,9 @@ fn spawn_hover_poll(handle: AppHandle) {
         .name("wisper-hover".into())
         .spawn(move || {
             let mut last: Option<bool> = None;
+            // The display the pill is sitting on, so a pointer that wanders to
+            // another screen moves it once rather than on every frame.
+            let mut last_monitor: Option<(i32, i32, u32, u32)> = None;
             loop {
                 std::thread::sleep(Duration::from_millis(33));
                 let Some(window) = handle.get_webview_window(PILL) else {
@@ -818,6 +834,44 @@ fn spawn_hover_poll(handle: AppHandle) {
                 if last != Some(inside) {
                     last = Some(inside);
                     let _ = handle.emit("wisper://hover", inside);
+                }
+
+                // Follow the pointer's display. The pill lives above every app,
+                // but a display is its own arrangement of windows — a person
+                // working on the second screen has no pill unless it moves
+                // there. Hovering is left alone: the window is under the cursor
+                // then, and moving it would chase the pointer that is opening
+                // it.
+                if inside {
+                    continue;
+                }
+                let Some(monitor) = window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
+                else {
+                    continue;
+                };
+                let key = (
+                    monitor.position().x,
+                    monitor.position().y,
+                    monitor.size().width,
+                    monitor.size().height,
+                );
+                if last_monitor == Some(key) {
+                    continue;
+                }
+                last_monitor = Some(key);
+                let (width, height) = handle
+                    .state::<Arc<Wisper>>()
+                    .card_size
+                    .lock()
+                    .map(|size| *size)
+                    .unwrap_or((68., 20.));
+                // The logical size is re-applied on the way over: a display at
+                // a different scale factor would otherwise draw the same card
+                // larger or smaller than the one the page measured.
+                let _ = window.set_size(LogicalSize::new(width, height));
+                place(&window, width, height);
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = window.show();
                 }
             }
         })
