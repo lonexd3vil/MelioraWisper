@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="base.css" />
+    <link rel="stylesheet" href="settings.css" />
+    <title>MelioraWisper</title>
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="head" id="head">
+        <div class="head-text">
+          <h1 id="heading">Settings</h1>
+          <p class="sub" id="subheading">Shortcuts, insertion and what has been pasted.</p>
+        </div>
+        <button class="icon" id="close" aria-label="Close">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <path d="M3.5 3.5 12.5 12.5M12.5 3.5 3.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none" />
+          </svg>
+        </button>
+      </header>
+
+      <nav class="tabs" aria-label="Settings sections">
+        <button class="tab is-on" data-tab="general">General</button>
+        <button class="tab" data-tab="history">History</button>
+      </nav>
+
+      <div class="panes">
+        <section class="pane" id="pane-general" aria-labelledby="heading">
+          <h2 class="section">Dictation shortcut</h2>
+          <div class="rows" id="chords">
+            <button class="row chord" data-index="0">
+              <span class="row-text">
+                <span class="row-title">Shortcut</span>
+                <span class="row-detail" data-detail>Ctrl+Space</span>
+              </span>
+              <span class="row-action" data-action>Change</span>
+            </button>
+            <button class="row chord" data-index="1">
+              <span class="row-text">
+                <span class="row-title">Second shortcut</span>
+                <span class="row-detail" data-detail>Not set</span>
+              </span>
+              <span class="row-action" data-action>Change</span>
+            </button>
+          </div>
+          <p class="note" id="chord-note">
+            Hold it and speak, or tap twice to keep listening. Press it once
+            while the pill is listening to stop.
+          </p>
+
+          <h2 class="section">While recording</h2>
+          <div class="rows">
+            <div class="row static">
+              <span class="row-text">
+                <span class="row-title">✓ pastes</span>
+                <span class="row-detail">Stops the microphone and inserts what it heard into the app you were in.</span>
+              </span>
+            </div>
+            <div class="row static">
+              <span class="row-text">
+                <span class="row-title">✕ discards</span>
+                <span class="row-detail">Stops the microphone and pastes nothing. Esc does the same.</span>
+              </span>
+            </div>
+            <div class="row static">
+              <span class="row-text">
+                <span class="row-title">Where it goes</span>
+                <span class="row-detail">Back into the app the turn started in. If it will not come forward, the words go to the clipboard instead — never into another window.</span>
+              </span>
+            </div>
+          </div>
+
+          <h2 class="section">Desktop</h2>
+          <div class="rows">
+            <div class="row static">
+              <span class="row-text">
+                <span class="row-title" id="desktop-status">Waiting for Meliora…</span>
+                <span class="row-detail">Meliora transcribes and polishes. The audio is not kept.</span>
+              </span>
+            </div>
+            <button class="row" id="clear-general">
+              <span class="row-text">
+                <span class="row-title">Clear history</span>
+                <span class="row-detail">Empties the dictation list and the clipboard list.</span>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <section class="pane hidden" id="pane-history" aria-labelledby="heading">
+          <h2 class="section">Dictation <span class="count" id="dictation-count"></span></h2>
+          <ul class="list" id="dictation">
+            <li class="empty">Nothing pasted yet.</li>
+          </ul>
+
+          <h2 class="section">Clipboard <span class="count" id="clipboard-count"></span></h2>
+          <ul class="list" id="clipboard">
+            <li class="empty">The clipboard is empty.</li>
+          </ul>
+
+          <div class="rows">
+            <button class="row" id="clear-all">
+              <span class="row-text">
+                <span class="row-title">Clear all</span>
+                <span class="row-detail">Both lists, on this Mac only.</span>
+              </span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <footer class="foot">
+        <span class="dot" id="status-dot"></span>
+        <span id="status">Waiting for Meliora…</span>
+        <span class="spacer"></span>
+        <span class="quiet" id="version"></span>
+        <span class="quiet">Everything stays on this Mac</span>
+      </footer>
+    </main>
+
+    <script src="settings.js"></script>
+  </body>
+</html>
