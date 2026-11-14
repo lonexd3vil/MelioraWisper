@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>MelioraWisper</title>
+    <link rel="stylesheet" href="base.css" />
+    <link rel="stylesheet" href="menu.css" />
+  </head>
+  <body class="menu-body">
+    <!-- Drawn by the app, not by AppKit: an NSMenu attached to the status item
+         is presented from a zero-height frame on this macOS and lands above the
+         top of the screen, where nobody can click it. -->
+    <nav id="menu" class="menu card">
+      <button type="button" class="row" data-item="dictate">
+        <span>Dictate</span><span id="chord" class="chord"></span>
+      </button>
+      <button type="button" class="row" data-item="history"><span>History</span></button>
+      <button type="button" class="row" data-item="settings"><span>Settings…</span></button>
+      <hr />
+      <button type="button" class="row" data-item="clear"><span>Clear history</span></button>
+      <button type="button" class="row" data-item="quit"><span>Quit MelioraWisper</span></button>
+    </nav>
+    <script src="menu.js"></script>
+  </body>
+</html>
