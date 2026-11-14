@@ -539,6 +539,12 @@ fn read_clipboard() -> Option<String> {
         .and_then(|mut clipboard| clipboard.get_text().ok())
 }
 
+/// Put text on the clipboard. Settings' Copy action: no keystroke follows, so
+/// nothing is pasted into whatever has focus.
+pub fn copy_text(text: &str) -> Result<(), String> {
+    write_clipboard(text)
+}
+
 fn write_clipboard(text: &str) -> Result<(), String> {
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
