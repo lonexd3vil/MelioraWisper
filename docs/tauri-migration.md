@@ -33,8 +33,11 @@ Rust decides, the page draws.
   tag), `wisper://hover` (a bool from the cursor poll) and `wisper://notice`
   (a sentence Rust chose: nothing to paste, history cleared, settings not
   ported).
-- Page → Rust: five commands and nothing else — `ready`, `card(width, height)`,
-  `gesture(verb)`, `menu(item)`, `quit`. The verbs are a fixed list:
+- Page → Rust: `ready`, `card(width, height)`, `gesture(verb)`, `menu(item)`,
+  `quit` for the pill, plus the Settings window's five: `settings_snapshot`,
+  `save_hotkey(chord)`, `clear_histories`, `copy_clipboard(index)` and
+  `close_settings` / `drag_settings`. A command only touches the window that
+  asked, and none of them takes a path. The verbs are a fixed list:
   `dictate`, `press`, `release`, `toggle`, `commit`, `discard`, `history`,
   `settings`, `clear`.
 - The page never receives the desktop's token, a file path, or a command that
@@ -48,9 +51,16 @@ tween has landed.
 
 ## What is not ported
 
-The Settings/History window (§5 of `docs/ui-spec.md`). The pill and the menu
-still answer "Settings are moving to the new window", exactly as the iced build
-did. `core` stays under `#[allow(dead_code)]` in `main.rs` for that reason.
+Nothing on the surface: the pill, the menu-bar popover and the Settings/History
+window (§5 of `docs/ui-spec.md`) are all drawn by the webview. `core` keeps its
+`#[allow(dead_code)]` for the parts no surface calls yet — the model mirror and
+the updater — not for a missing window.
+
+The Settings window is a second webview (`ui/settings.html`) created at launch,
+hidden until asked for, and opened by the pill's clock and sliders, the menu, or
+`⌘,` / `⌘H`. It reads `settings_snapshot` and writes back through commands, so
+its lists are never a stale copy: `core` persists, the command answers with the
+next snapshot, and the page draws that.
 
 ## Building without the Tauri CLI
 
