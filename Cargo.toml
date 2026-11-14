@@ -1,24 +1,29 @@
 [package]
 name = "meliora-wisper"
 version = "0.1.0"
-description = "MelioraWisper — a Wispr-Flow-like dictate-anywhere voice extension for Meliora, drawn with iced"
+description = "MelioraWisper — a Wispr-Flow-like dictate-anywhere voice extension for Meliora, drawn in a Tauri webview"
 authors = ["Meliora"]
 edition = "2021"
 rust-version = "1.90"
 
-# A native, GPU-drawn dictation bar. No WebView and no Tauri: iced owns the
-# window, the layout and every pixel, while `src/core` keeps the desktop bridge
-# exactly as `doc/meliora-extensions-contract.md` specifies — discovery file,
-# per-launch token, health gate, voice session, inference polish.
+# A native dictation bar on Tauri. Rust owns the window, the hotkey, the
+# microphone, the desktop bridge and the paste keystroke; the pill's card is
+# `ui/` — HTML, CSS and a canvas — rendered by the platform's own webview, with
+# no bundler and no script step. `src/core` is the desktop bridge exactly as
+# `doc/meliora-extensions-contract.md` specifies: discovery file, per-launch
+# token, health gate, voice session, inference polish.
 [[bin]]
 name = "meliora-wisper"
 path = "src/main.rs"
 
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
-# `canvas` draws the tape and the capsules without a widget theme; `advanced`
-# gives the mouse-area and scroll handling; `tokio` is the executor the core's
-# channels already use.
-iced = { version = "0.13", features = ["canvas", "advanced", "tokio"] }
+# `macos-private-api` is what makes a transparent, always-on-top, borderless
+# window possible; `tray-icon` gives the menu-bar item. The webview is the
+# platform's own (WKWebView / WebView2), so no browser is bundled.
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Local capture for the transcribe-only route: CoreAudio on macOS, WASAPI on Windows.
@@ -36,9 +41,9 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 futures = "0.3"
 
-# Global summon hotkey + menu-bar presence, same crates meliora-search uses.
+# Global summon hotkey, same crate meliora-search uses. The chord belongs to the
+# OS, not to the window, so it keeps working while the webview is not focused.
 global-hotkey = "0.9"
-tray-icon = "0.26"
 
 # Dictate-anywhere insertion: save the clipboard, copy the polished text, send
 # Cmd/Ctrl+V. The dictation stays on the clipboard for re-pasting; `enigo`
@@ -50,7 +55,6 @@ enigo = "0.6"
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 objc2-core-foundation = "0.3"
-raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
