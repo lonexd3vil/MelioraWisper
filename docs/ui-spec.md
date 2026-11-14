@@ -5,24 +5,23 @@ drawn card have to agree. They live in `ui/pill.css` (the `.card[data-shape]`
 rules) and `ui/pill.js` (`REST`, `HOVER`, `LIVE`, `NOTICE`), with the Dock gap in
 `src/main.rs` (`GAP_ABOVE_DOCK`) — and in the prose below.
 
-> **Status.** The pill, its four states, the tape, the gestures, the menu-bar
-> item and the popover under it are drawn by the webview and shipping. The
-> Settings window (§5) is the last surface not ported: the pill answers
-> "Settings are moving to the new window". Sections describing it are the
-> behaviour it must come back with, not code that exists.
+> **Status.** Everything is drawn by the webview now: the pill and its four
+> states, the tape, the gestures, the menu-bar item and the popover under it, and
+> the Settings/History window (§5) — `ui/settings.html`, fed by
+> `settings_snapshot` in `src/settings.rs`.
 
 ## 1. Two windows, never one
 
 | | Pill | Settings |
 |---|---|---|
 | Native window | the card's own size, transparent, borderless | 560 × 620 pt, normal, transparent |
-| Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 (not ported) |
+| Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
 | Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
 | Kind | always-on-top, borderless (`redraw` off, mouse passthrough on the margin) | `Normal`, no titlebar, movable |
 
-The pill never grows into a panel. Settings and History are a second window that
-closes on its own; the pill is unchanged while it is open. That window is the
-last surface still to be ported.
+The pill never grows into a panel. Settings and History are a second window
+(`ui/settings.html`), hidden at launch and shown on request; the pill is
+unchanged while it is open.
 
 The placement is measured, not assumed. `host::place_at_pointer` asks the system
 how much of the display's bottom edge the Dock covers — `NSScreen.visibleFrame`'s
@@ -189,27 +188,41 @@ never sent a transcript — try again" rather than recording forever.
 
 ## 5. Settings window
 
-The window is a non-activating panel. While the agent is
-not the frontmost app — an unbundled `cargo run` can never be — a `Normal`
-window is created and painted but never becomes key, so it ignores every click
-and reads as hung. A panel takes clicks without activation.
+A second window: 560 × 620, transparent, borderless, not resizable, hidden until
+asked for, centred on the primary display and movable by dragging its header —
+the drag is a `drag_settings` command, because Tauri's drag-region attribute
+needs a window permission the page is not given. It is `focused` when shown, so
+its chords reach the page, and it is a page rather than a native panel: the
+snapshot is data, and the window around it is `src/main.rs`.
 
-Hover is the pointer's position over the pill's frame, polled, for the reason
-above: hover events do not end on a window that is never key.
-Leaving the pill closes it.
+It opens on the tab it was asked for. Three ways in, one window: the pill's
+clock opens it on History, its sliders on General; the menu's rows do the same;
+`⌘,` and `⌘H` are the pill's own gestures. The tab arrives as
+`wisper://settings-tab`.
 
 Two tabs.
 
-- **General** — the shortcut chord and whether the OS registered it, what ✓/✕
-  do while recording, how insertion works, the desktop's state sentence, and
-  Clear history. Footer: the live status, and "Everything stays on this Mac".
-- **History** — the dictation history (newest first, time · app — text, eight
-  rows) and the clipboard history (five rows, each with Copy). Clear all
-  empties both.
+- **General** — the shortcut chord and the optional second one, each with
+  Change; what ✓/✕ do while recording; how insertion works; the desktop's state
+  sentence; Clear history. Footer: the live status, the version, and
+  "Everything stays on this Mac".
+- **History** — the dictation history (newest first, `time · app — text`, eight
+  rows) and the clipboard history (five rows, each with Copy). Clear all empties
+  both. Copying puts the row back on the clipboard and sends no keystroke: the
+  window has the focus, so there is no app to paste into.
 
-`⌘1` / `⌘2` switch tabs, `⌘W` / Esc close the window, `⌘Q` quits. The History
-tab re-reads both files on every render, so it can never show a stale count
-for a paste that just landed.
+`⌘1` / `⌘2` switch tabs, `⌘W` / Esc hide the window, `⌘Q` quits. Change puts one
+chord into capture: the next keystroke with a modifier becomes the spec, Esc
+cancels, and a bare key is refused with a sentence rather than silently becoming
+Space. The captured chord is written through `core::hotkey::write_spec`, both
+chords are registered again from the file, and the snapshot that comes back
+carries `registered` — a chord the OS refused is shown in red, never hidden. The
+tray tooltip and the pill's hint read the new name through `ShellEvent::
+HotkeysChanged`, the same path a launch uses.
+
+The History tab re-reads both files every time it is opened and on every
+`wisper://event`, so it can never show a stale count for a paste that just
+landed.
 
 ## 6. Motion
 
