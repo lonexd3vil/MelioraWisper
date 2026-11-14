@@ -33,10 +33,10 @@ what it sees honestly.
 
 ```
 ┌──────────────────────────────────────────────┐
-│ MelioraWisper (Rust + GPUI)                  │
+│ MelioraWisper (Rust + Tauri)                 │
 │                                              │
-│  GPUI pill (content is data, never code)     │
-│    │  EventSink / core calls                 │
+│  Webview card (local ui/ assets only)        │
+│    │  wisper:// events + 5 verbs             │
 │    ▼                                         │
 │  Rust core                                   │
 │    • bridge.rs   discovery + pid + gate      │
@@ -53,11 +53,15 @@ what it sees honestly.
                         (per-launch token, signed paid lease)
 ```
 
-Three facts drive the whole model:
+Four facts drive the whole model:
 
 1. **The view is where dictated content lands.** Interim lines, polished
-   results and history rows come from the microphone via a model. They are
-   data, never instructions, never markup, never a command.
+   results, notices and history rows come from the microphone via a model.
+   They are data, never instructions, never markup, never a command — and the
+   view is a webview, so that rule is enforced in code: every string reaches
+   the DOM through `textContent`, the page's origin is the app's own embedded
+   `ui/` (no remote URL, CSP `default-src 'self'`), and the page holds no
+   command that can read a file, run a process or make an HTTP request.
 2. **The token lives in Rust and stays there.** History, logs, settings and
    views never receive it. `Debug` redacts it; a test pins that.
 3. **The paste is the sharp edge.** Wisper synthesises keystrokes into the
