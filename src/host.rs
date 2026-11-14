@@ -301,6 +301,164 @@ fn resync_drawable(ns_window: *mut objc2::runtime::AnyObject) {
     }
 }
 
+/// Whether a point falls inside a rectangle, edges half-open.
+///
+/// Shared by the two platform hit tests so there is one answer to "inside" and
+/// a test that pins it: a cursor on the top-left edge is inside, one on the
+/// bottom-right edge is not, and none of the arithmetic is done twice.
+pub fn inside_rect(x: f64, y: f64, width: f64, height: f64, px: f64, py: f64) -> bool {
+    px >= x && py >= y && px < x + width && py < y + height
+}
+
+/// Whether the pointer is inside a window's frame, in one coordinate space.
+///
+/// This exists because Tauri's numbers are not one space. `outer_position`
+/// reports the window origin in *backing pixels* while macOS reports the
+/// cursor in *points*, and on a Retina display those differ by a factor of
+/// two — so every hit test compared a doubled origin against an undoubled
+/// cursor and answered "outside", and the pill never hovered. Asking AppKit
+/// for both halves is the only version that cannot disagree with itself: the
+/// frame and `NSEvent.mouseLocation` are points, origin bottom-left, y up.
+///
+/// Returns `None` when the host will not answer, so the caller can fall back
+/// rather than treat silence as "outside".
+#[cfg(target_os = "macos")]
+pub fn pointer_inside(window: HostWindow) -> Option<bool> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    let ns_window = window.ns_window()?;
+    unsafe {
+        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let frame: CGRect = msg_send![ns_window, frame];
+        // A window being ordered out or minimised has no frame on screen to be
+        // under; nothing is hovered.
+        let visible: bool = msg_send![ns_window, isVisible];
+        if !visible {
+            return Some(false);
+        }
+        let _: *mut AnyObject = std::ptr::null_mut();
+        Some(inside_rect(
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+            cursor.x,
+            cursor.y,
+        ))
+    }
+}
+
+/// The screen frame under the pointer, in points — the identity a caller
+/// compares to know the pointer crossed displays.
+#[cfg(target_os = "macos")]
+pub fn pointer_screen() -> Option<(f64, f64, f64, f64)> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    unsafe {
+        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return None;
+        }
+        let count: usize = msg_send![screens, count];
+        for index in 0..count {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+            if screen.is_null() {
+                continue;
+            }
+            let frame: CGRect = msg_send![screen, frame];
+            if inside_rect(
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+                cursor.x,
+                cursor.y,
+            ) {
+                return Some((
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height,
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// Windows answers both halves in physical pixels already, so this is the
+/// same question asked with `GetCursorPos` and `GetWindowRect`.
+#[cfg(target_os = "windows")]
+pub fn pointer_inside(window: HostWindow) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetWindowRect, IsWindowVisible,
+    };
+
+    let hwnd = window.hwnd();
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return None;
+    }
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return Some(false);
+    }
+    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return None;
+    }
+    Some(inside_rect(
+        f64::from(rect.left),
+        f64::from(rect.top),
+        f64::from(rect.right - rect.left),
+        f64::from(rect.bottom - rect.top),
+        f64::from(cursor.x),
+        f64::from(cursor.y),
+    ))
+}
+
+/// The monitor's work area under the pointer, in physical pixels.
+#[cfg(target_os = "windows")]
+pub fn pointer_screen() -> Option<(f64, f64, f64, f64)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return None;
+    }
+    let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    let work = info.rcWork;
+    Some((
+        f64::from(work.left),
+        f64::from(work.top),
+        f64::from(work.right - work.left),
+        f64::from(work.bottom - work.top),
+    ))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn pointer_inside(_window: HostWindow) -> Option<bool> {
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn pointer_screen() -> Option<(f64, f64, f64, f64)> {
+    None
+}
+
 /// Whether this view is a GPUI content view, i.e. one that knows how to
 /// rebuild its drawable for a new backing scale.
 #[cfg(target_os = "macos")]
@@ -837,6 +995,25 @@ fn osascript_frontmost() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hit test that is off by a scale factor fails in exactly one way — it
+    /// always says "outside" — so the rectangle rule is worth pinning on its
+    /// own: the edges are half-open, and a frame at a non-zero origin is
+    /// measured from that origin rather than from the screen.
+    #[test]
+    fn a_point_is_inside_a_frame_only_between_its_edges() {
+        // The pill's real frame: origin bottom-left in points, 212 x 34.
+        let (x, y, w, h) = (464.0, 96.0, 212.0, 34.0);
+        assert!(inside_rect(x, y, w, h, 570.0, 110.0));
+        assert!(inside_rect(x, y, w, h, x, y), "the top-left edge is inside");
+        assert!(!inside_rect(x, y, w, h, x + w, y), "the far edge is not");
+        assert!(!inside_rect(x, y, w, h, x, y + h));
+        assert!(!inside_rect(x, y, w, h, 570.0, 130.5));
+        // A cursor in the same *pixels* as the window's reversed origin is
+        // outside, which is what the old physical-vs-points comparison was
+        // really asking on a Retina display.
+        assert!(!inside_rect(x, y, w, h, x / 2.0, y / 2.0));
+    }
 
     /// The workers read the cached name instead of spawning anything, which is
     /// the whole point: the focus wait asks this every few milliseconds.
