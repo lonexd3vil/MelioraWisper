@@ -1,7 +1,7 @@
 /* The pill: four shapes in one card, bottom-centred in the transparent window.
  *
  *   rest    68 × 20   one mic
- *   hover  106 × 34   mic plus clock and sliders
+ *   hover  212 × 34   mic, then History and Settings, named
  *   live   220 × 44   dot, tape, ✓, ✕
  *   notice 244 × 56+  mark, then the sentence over up to three lines
  *
@@ -85,6 +85,27 @@
   color: var(--ink-2);
 }
 
+/* The two named options: an icon and its word. The word is laid out at full
+ * width from the first frame and only fades in, so the card's expansion is the
+ * one animation and the text cannot pop the layout halfway through it. */
+.option.named {
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0;
+}
+
+.option .name {
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  color: inherit;
+  opacity: 0;
+  transform: translateX(-3px);
+  transition:
+    opacity 120ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .card[data-ready="off"] .option.mic {
   color: var(--ink-3);
 }
@@ -96,6 +117,24 @@
 
 .card[data-shape="hover"] .option.mic {
   color: var(--ink);
+}
+
+.card[data-shape="hover"] .option.named {
+  height: 26px;
+  padding: 0 9px;
+}
+
+.card[data-shape="hover"] .option[data-verb="history"] {
+  width: 78px;
+}
+
+.card[data-shape="hover"] .option[data-verb="settings"] {
+  width: 84px;
+}
+
+.card[data-shape="hover"] .option .name {
+  opacity: 1;
+  transform: none;
 }
 
 .option:hover {
