@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The pill, its menu and its settings window: the page listens to the core's events and asks its window for the card's size.",
+  "windows": ["pill", "menu", "settings"],
+  "permissions": ["core:default"]
+}
