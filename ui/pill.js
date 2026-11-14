@@ -459,6 +459,7 @@ listen("wisper://notice", (e) => showNotice(e.payload.text, !!e.payload.bad));
 invoke("ready")
   .then((info) => {
     state.scale = info.scale || 1;
+    state.hover = !!info.hover;
     document.documentElement.style.setProperty("--text-scale", String(state.scale));
     noticeText.style.fontSize = `${11 * state.scale}px`;
     render();
