@@ -1,6 +1,6 @@
 # Working contract for agents — MelioraWisper
 
-MelioraWisper is the dictate-anywhere extension: a native Rust + iced pill that
+MelioraWisper is the dictate-anywhere extension: a Rust + Tauri pill that
 records on this Mac, borrows the desktop's transcription and Brain, polishes the
 words, and pastes them into whatever app has focus. `README.md` says what it is,
 `docs/ui-spec.md` says what it looks like, `THREAT-MODEL.md` says what it must
@@ -50,18 +50,31 @@ not here. This repo consumes them; it does not reinterpret them.
 - **The token stays in Rust.** It is read from `meliora-extensions.json`,
   held in `core`, and never enters a view, a log, a history file or an error
   string. A `Debug` that prints it fails review.
-- **The pill is a notch, not a panel.** One fixed 300 × 64 transparent window,
-  bottom-centre, sitting 10pt above the Dock's measured top edge, with a
-  capsule card inside it: 68 × 20 at rest, 106 × 34 on
-  hover (dictate · history · settings), 220 × 44 while recording (waveform +
-  ✓/✕, folded into a loading ring while the words are polished), 244 × 56 for
-  a notice. Shape changes tween over 200ms. No native edge moves on hover. The frame's margin is click-through —
-  `ignoresMouseEvents` while the pointer is off the card — so a click beside
-  the pill reaches the app behind it. Settings and History are their own window
-  (a second window, not yet ported), never a mode of the pill.
-- **Icons are rasterized, not `svg()`.** The `svg()` element paints nothing on
-  this build; the pill draws its mic, clock and sliders as canvas paths at
-  3× and caches it per (glyph, tint, size).
+- **The pill is a notch, not a panel.** One transparent borderless window,
+  bottom-centre, sitting 10pt above the Dock's measured top edge, sized to the
+  card it draws: 68 × 20 at rest, 106 × 34 on hover (dictate · history ·
+  settings), 220 × 44 while recording (waveform + ✓/✕, folded into a loading
+  ring while the words are polished), 244 × 56 for a notice. Shape changes tween
+  over 200ms and the window follows the card, growing at once and shrinking
+  after the tween, so the frame is never a transparent band that swallows a
+  click. Hover is polled by the cursor's position against the frame, never
+  trusted to the page's enter/leave events: this window is non-activating.
+  Settings and History are their own window (a second window, not yet ported),
+  never a mode of the pill.
+- **The page is local and unprivileged.** `ui/` ships inside the binary and is
+  the only origin the webview loads: no remote URL, no CDN, no inline script
+  (the CSP allows `'self'` and the single inline style attribute). The page
+  talks to Rust through one fixed verb list — `ready`, `card`, `gesture`,
+  `menu`, `quit` — and receives `wisper://event`, `wisper://hover` and
+  `wisper://notice`. It has no filesystem, shell, or HTTP command, and the
+  desktop's token never enters it: the page cannot reach the desktop with this
+  app's credential even if it is fully compromised.
+- **Page content is text.** Placeholder, notice and transcript strings enter
+  the DOM through `textContent`, never `innerHTML`. The pill's shapes are
+  chosen from the app's own constants, not from dictation.
+- **Icons are inline SVG strokes.** The mic, clock, sliders, ✓ and ✕ are
+  `stroke="currentColor"` paths at 15–17pt in `ui/index.html`: they scale with
+  the display, inherit the ink token, and add no asset or bitmap step.
 - **Insertion is explicit and reversible.** A paste happens only after a
   committed final transcript plus an explicit user gesture (release, ✓, or
   Enter). The clipboard is saved before; the dictation stays on it after,
@@ -75,8 +88,8 @@ not here. This repo consumes them; it does not reinterpret them.
   icon and the pill are surfaces.
 - **No remote assets.** Icons are embedded; fonts are the system's.
 - **The core does not know a window exists.** It reports through `EventSink`
-  and `UiEvent`; platform handles, focus and pixels stay in `src/ui_iced`,
-  `src/host.rs`.
+  and `UiEvent`; platform handles, focus and the window itself stay in
+  `src/main.rs`, `src/host.rs`, and pixels in `ui/`.
 
 ## Honest verification
 
