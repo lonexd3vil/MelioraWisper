@@ -11,6 +11,7 @@ const { listen } = window.__TAURI__.event;
 const card = document.getElementById("card");
 const tapeCanvas = document.getElementById("tape");
 const noticeText = document.getElementById("notice");
+const words = document.getElementById("words");
 
 const REST = { width: 68, height: 20 };
 const HOVER = { width: 106, height: 34 };
@@ -33,173 +34,205 @@ const state = {
 
 // ---------- the tape -------------------------------------------------------
 
-const COLUMNS = 27;
-const SLICE_SECONDS = 0.055;
+// The Wispr-Flow shape: a compact cluster of rounded bars that follows the
+// voice and never the room. 22 columns at 45 ms each, eased per column so a bar
+// glides instead of snapping, mirrored about the middle line, dim at the old
+// end and lit at the live one. While the words are polished the row gathers
+// into three dots, which is the whole of the "working" state.
+
+const COLUMNS = 22;
+const SLICE_SECONDS = 0.045;
 const IDLE_AFTER = 1.1;
 const IDLE_SECONDS = 0.25;
-const COLLAPSE_SECONDS = 0.22;
+const COLLAPSE_SECONDS = 0.16;
+const SPRING = 0.3;
+
+function column(level = 0, tone = 0.35) {
+  return { level, aim: level, tone };
+}
 
 const tape = {
-  columns: Array.from({ length: COLUMNS }, () => ({ level: 0.12, tone: 0.4, at: 0 })),
+  columns: Array.from({ length: COLUMNS }, () => column()),
   slice: 0,
   live: 0,
+  liveTone: 0.35,
   heardAt: 0,
-  idle: 1,
   collapse: 0,
-  pulse: 0,
+  lastFrame: 0,
 };
 
+function resetTape() {
+  tape.columns = Array.from({ length: COLUMNS }, () => column());
+  tape.slice = 0;
+  tape.live = 0;
+  tape.liveTone = 0.35;
+  tape.heardAt = performance.now();
+  tape.collapse = 0;
+}
+
+/// The newest reading lands at the right edge; the oldest falls off the left.
 function pushReading(level, tone) {
   tape.columns.shift();
-  tape.columns.push({ level, tone, at: performance.now() });
+  tape.columns.push(column(level, tone));
 }
 
 /// A column's height is its loudness rounded over its neighbours: one column is
-/// 55 ms, and a consonant lands in a single one, so drawn straight the row is a
+/// 45 ms, and a consonant lands in a single one, so drawn straight the row is a
 /// comb of spikes instead of a shape.
 function rounded(index) {
   const at = (i) => tape.columns[Math.max(0, Math.min(COLUMNS - 1, i))].level;
   return at(index - 1) * 0.25 + at(index) * 0.5 + at(index + 1) * 0.25;
 }
 
-function toneColor(tone, lift) {
-  // Deep teal for the low bands, near-white mint for the bright ones; a rising
-  // pitch brightens the same column.
-  const low = [46, 118, 100];
-  const high = [198, 255, 236];
-  const mix = (a, b, t) => Math.round(a + (b - a) * t);
-  const r = mix(low[0], high[0], tone) + lift * 20;
-  const g = mix(low[1], high[1], tone) + lift * 20;
-  const b = mix(low[2], high[2], tone) + lift * 20;
-  return `rgb(${Math.min(r, 255)}, ${Math.min(g, 255)}, ${Math.min(b, 255)})`;
+/// Deep teal for the low bands, pale mint for the bright ones; a rising pitch
+/// brightens the same column.
+function barColor(tone) {
+  const low = [44, 116, 102];
+  const high = [206, 255, 240];
+  const mix = (a, b) => Math.round(a + (b - a) * tone);
+  return `rgb(${mix(low[0], high[0])}, ${mix(low[1], high[1])}, ${mix(low[2], high[2])})`;
 }
 
 function drawTape(now) {
-  const ctx = tapeCanvas.getContext("2d");
+  const canvas = tapeCanvas;
+  const ctx = canvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
-  const width = tapeCanvas.clientWidth || 140;
-  const height = tapeCanvas.clientHeight || 38;
-  if (tapeCanvas.width !== Math.round(width * dpr) || tapeCanvas.height !== Math.round(height * dpr)) {
-    tapeCanvas.width = Math.round(width * dpr);
-    tapeCanvas.height = Math.round(height * dpr);
+  const width = canvas.clientWidth || 140;
+  const height = canvas.clientHeight || 38;
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const columnWidth = width / COLUMNS;
-  const middle = height / 2;
-  const maxBar = middle - 4;
-
-  if (state.phase === "polishing" || tape.collapse > 0.01) {
-    drawRing(ctx, width, height, now);
+  if (state.phase === "polishing") {
+    drawDots(ctx, width, height, now);
     return;
   }
-
   if (state.phase !== "listening") {
     drawIdle(ctx, width, height, now);
     return;
   }
+  drawBars(ctx, width, height);
+}
 
-  // The row slides by the fraction of a slice already spent, so a reading
-  // arrives continuously instead of every 55 ms.
-  const travel = (tape.slice / SLICE_SECONDS) * columnWidth;
+function drawBars(ctx, width, height) {
+  const middle = height / 2;
+  const maxBar = middle - 4;
+  const gap = 2;
+  const barWidth = Math.max(2, (width - (COLUMNS - 1) * gap) / COLUMNS);
+  // The row is slid by the fraction of a slice spent, so a reading arrives
+  // continuously instead of every 45 ms.
+  const travel = (tape.slice / SLICE_SECONDS) * (barWidth + gap);
+  ctx.lineCap = "round";
+
   for (let i = 0; i < COLUMNS; i += 1) {
-    const x = i * columnWidth - travel + columnWidth / 2;
+    const x = i * (barWidth + gap) - travel;
     const loudness = rounded(i);
-    const bar = Math.max(1.2, loudness * maxBar);
-    const dim = 0.45 + 0.55 * (i / (COLUMNS - 1));
-    const column = tape.columns[i];
-    const colour = toneColor(column.tone, (column.level - 0.5) * 0.4);
+    const half = Math.max(1.1, loudness * maxBar);
+    const age = i / (COLUMNS - 1);
+    const glow = Math.max(0, (age - 0.72) / 0.28); // 0 old, 1 at the live edge
 
-    const gradient = ctx.createLinearGradient(0, middle - bar, 0, middle + bar);
-    gradient.addColorStop(0, colour);
-    gradient.addColorStop(0.5, colour);
-    gradient.addColorStop(1, colour);
-    ctx.globalAlpha = dim;
-    ctx.fillStyle = gradient;
+    ctx.globalAlpha = 0.32 + 0.68 * age;
+    ctx.fillStyle = barColor(tape.columns[i].tone);
+    if (glow > 0) {
+      ctx.shadowColor = "rgba(143, 227, 198, 0.45)";
+      ctx.shadowBlur = 7 * glow;
+    } else {
+      ctx.shadowBlur = 0;
+    }
     ctx.beginPath();
-    const w = Math.max(1.4, columnWidth * 0.42);
-    const radius = w / 2;
-    ctx.roundRect(x - radius, middle - bar, w, bar * 2, radius);
+    ctx.roundRect(x, middle - half, barWidth, half * 2, barWidth / 2);
     ctx.fill();
   }
 
   // The contour mark: a peak leaves a line floating over the bars as they fall
-  // away from it, so the line travels with the sound.
-  ctx.globalAlpha = 1;
-  let peak = 0;
-  for (let i = 1; i < COLUMNS - 1; i += 1) {
+  // away from it, so the line travels with the sound instead of holding a bar
+  // in place.
+  ctx.shadowBlur = 0;
+  let peak = 1;
+  for (let i = 2; i < COLUMNS - 1; i += 1) {
     if (rounded(i) > rounded(peak)) peak = i;
   }
-  const peakX = peak * columnWidth - travel + columnWidth / 2;
-  const peakY = middle - Math.max(1.2, rounded(peak) * maxBar) - 2.5;
-  ctx.strokeStyle = "rgba(143, 227, 198, 0.75)";
+  const peakX = peak * (barWidth + gap) - travel + barWidth / 2;
+  const peakY = middle - Math.max(1.1, rounded(peak) * maxBar) - 3;
+  ctx.globalAlpha = 0.75;
+  ctx.strokeStyle = "rgba(143, 227, 198, 0.8)";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(peakX - columnWidth * 1.4, peakY);
-  ctx.lineTo(peakX + columnWidth * 1.4, peakY);
+  ctx.moveTo(Math.max(2, peakX - barWidth * 1.6), peakY);
+  ctx.lineTo(Math.min(width - 2, peakX + barWidth * 1.6), peakY);
   ctx.stroke();
+  ctx.globalAlpha = 1;
 }
 
-/// Nothing to show: the tape settles into a resting arc that breathes slowly.
+/// Three dots while the words are polished — Wispr Flow's "working" state, and
+/// cheaper to read at 220 × 44 than a full ring.
+function drawDots(ctx, width, height, now) {
+  const middle = height / 2;
+  const spacing = 10;
+  for (let k = 0; k < 3; k += 1) {
+    const phase = now / 620 - k * 0.22;
+    const lift = Math.max(0, Math.sin(phase * Math.PI * 2)) * 2.4;
+    const radius = 2.4 + Math.max(0, Math.sin(phase * Math.PI * 2)) * 0.9;
+    ctx.globalAlpha = 0.4 + 0.6 * Math.max(0, Math.sin(phase * Math.PI * 2));
+    ctx.fillStyle = "rgb(143, 227, 198)";
+    ctx.beginPath();
+    ctx.arc(width / 2 + (k - 1) * spacing, middle - lift, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/// Nothing to show: the row settles into a resting arc that breathes slowly,
+/// so the pill is visibly alive and visibly not listening.
 function drawIdle(ctx, width, height, now) {
   const middle = height / 2;
-  const breathe = 0.55 + 0.45 * Math.sin(now / 900);
-  const span = Math.min(width * 0.42, 56);
-  ctx.strokeStyle = "rgba(143, 227, 198, 0.45)";
+  const breathe = 0.5 + 0.5 * Math.sin(now / 900);
+  const span = Math.min(width * 0.4, 54);
+  ctx.strokeStyle = "rgba(143, 227, 198, 0.5)";
   ctx.lineWidth = 1.6;
   ctx.lineCap = "round";
   ctx.beginPath();
-  for (let x = -span; x <= span; x += 4) {
-    const y = middle - Math.sin((x / span) * Math.PI) * 3.2 * breathe;
+  for (let x = -span; x <= span; x += 3) {
+    const lift = Math.sin((x / span) * Math.PI) * (2.6 + 1.6 * breathe);
+    const y = middle - lift * Math.cos((x / span) * 0.9 + now / 1400);
     if (x === -span) ctx.moveTo(width / 2 + x, y);
     else ctx.lineTo(width / 2 + x, y);
   }
   ctx.stroke();
 }
 
-/// Polishing folds the same columns onto a circle: nothing is swapped in, so
-/// the fold is one movement out of the arc and it unfolds the same way.
-function drawRing(ctx, width, height, now) {
-  const centreX = width / 2;
-  const centreY = height / 2;
-  const radius = Math.min(height * 0.28, 11);
-  const orbit = (now / 1000) * Math.PI * 2;
-  ctx.strokeStyle = "rgba(143, 227, 198, 0.18)";
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(centreX, centreY, radius, 0, Math.PI * 2);
-  ctx.stroke();
+/// The row only asks for frames while there is something to animate: a resting
+/// pill paints nothing, so it should not wake the webview sixty times a second.
+let rafId = null;
 
-  ctx.strokeStyle = "rgba(143, 227, 198, 0.9)";
-  ctx.lineWidth = 1.8;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.arc(centreX, centreY, radius, orbit, orbit + 1.1);
-  ctx.stroke();
+function ensureAnimation() {
+  if (rafId === null) rafId = requestAnimationFrame(animate);
 }
 
 function animate(now) {
+  rafId = null;
+  const live = state.phase === "listening" || state.phase === "polishing";
+
   if (state.phase === "listening") {
     const delta = Math.min(0.1, (now - (tape.lastFrame || now)) / 1000);
     tape.slice += delta;
     while (tape.slice >= SLICE_SECONDS) {
       tape.slice -= SLICE_SECONDS;
-      pushReading(tape.live, tape.liveTone ?? 0.4);
+      pushReading(tape.live, tape.liveTone);
     }
   }
   tape.lastFrame = now;
 
-  const silent = now - tape.heardAt >= IDLE_AFTER * 1000;
-  tape.idle += ((silent ? 1 : 0) - tape.idle) * Math.min(1, 0.033 / IDLE_SECONDS);
-  const folding = state.phase === "polishing" ? 1 : 0;
-  tape.collapse += (folding - tape.collapse) * Math.min(1, 0.016 / COLLAPSE_SECONDS);
+  // Every column is eased toward where the meter put it, so a 60 Hz sample
+  // never flickers a bar and a consonant still reads as one shape.
+  for (const bar of tape.columns) bar.level += (bar.aim - bar.level) * SPRING;
 
   drawTape(now);
-  requestAnimationFrame(animate);
+  if (live) rafId = requestAnimationFrame(animate);
 }
-
-requestAnimationFrame(animate);
 
 // ---------- shapes ---------------------------------------------------------
 
@@ -249,11 +282,14 @@ function render() {
   }
 
   card.dataset.shape = shape;
+  card.dataset.words = words && words.textContent ? "on" : "off";
   card.dataset.hover = state.hover ? "on" : "off";
   card.dataset.ready = state.ready ? "on" : "off";
   card.dataset.speech = state.speech ? "on" : "off";
   card.dataset.handsFree = state.handsFree ? "on" : "off";
   card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
+
+  if (shape === "live") ensureAnimation();
 
   if (state.notice) {
     noticeText.textContent = state.notice.text;
@@ -319,16 +355,17 @@ function onEvent(event) {
         // The live edge is eased toward the meter every frame, so a 60 Hz
         // sample does not flicker a three-point bar.
         const loudness = Math.min(1, Math.max(0, event.rms));
-        tape.live += (loudness - tape.live) * 0.45;
+        tape.live += (loudness - tape.live) * 0.5;
         const bands = event.bands || [];
         const brightest = bands.reduce((best, value) => Math.max(best, value), 0);
-        tape.liveTone = Math.min(1, brightest);
+        tape.liveTone += (Math.min(1, brightest) - tape.liveTone) * 0.25;
       }
       card.dataset.speech = state.speech ? "on" : "off";
       return;
     }
     case "interim": {
-      state.interim = event.value ?? "";
+      state.interim = event.text ?? "";
+      setWords(state.interim);
       return;
     }
     case "dictation": {
@@ -346,10 +383,8 @@ function onDictation(event) {
       state.phase = "listening";
       state.fallback = false;
       state.chunked = false;
-      tape.columns = Array.from({ length: COLUMNS }, () => ({ level: 0.1, tone: 0.4, at: 0 }));
-      tape.slice = 0;
-      tape.heardAt = performance.now();
-      tape.live = 0;
+      resetTape();
+      setWords("");
       hideNotice();
       render();
       return;
@@ -430,12 +465,34 @@ invoke("ready")
   })
   .catch(() => render());
 
+/// The interim line, cut at the front: the newest words are the ones you can
+/// read, and the card never jumps because the row keeps its width.
+function setWords(text) {
+  const value = String(text ?? "").trim();
+  words.textContent = value;
+  card.dataset.words = value ? "on" : "off";
+}
+
+/// The chord's press is answered by the card, not by the desktop: the mic takes
+/// a moment to open and a pill that waits for it feels broken. If the start is
+/// refused, the core's `failed` replaces this in the same breath.
+function optimisticListen() {
+  if (state.phase !== "idle") return;
+  state.phase = "listening";
+  resetTape();
+  setWords("");
+  hideNotice();
+  render();
+}
+
 // ---------- gestures -------------------------------------------------------
 
 for (const button of document.querySelectorAll("[data-verb]")) {
   button.addEventListener("click", (event) => {
     event.preventDefault();
-    invoke("gesture", { verb: button.dataset.verb }).catch(() => {});
+    const verb = button.dataset.verb;
+    if (verb === "dictate") optimisticListen();
+    invoke("gesture", { verb }).catch(() => {});
   });
 }
 
