@@ -323,6 +323,10 @@ fn host_window(_window: &WebviewWindow) -> Option<host::HostWindow> {
 /// text size, and this build's version.
 #[tauri::command]
 fn ready(wisper: tauri::State<'_, Arc<Wisper>>) -> serde_json::Value {
+    // The page's first call. If this never arrives the card did not run, which
+    // is the one failure a transparent window cannot show you.
+    #[cfg(debug_assertions)]
+    eprintln!("meliora-wisper: the card is up");
     json!({
         "hotkey": wisper.hotkey.lock().map(|label| label.clone()).unwrap_or_default(),
         "scale": wisper.text_scale,
