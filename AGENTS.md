@@ -59,13 +59,15 @@ not here. This repo consumes them; it does not reinterpret them.
   after the tween, so the frame is never a transparent band that swallows a
   click. Hover is polled by the cursor's position against the frame, never
   trusted to the page's enter/leave events: this window is non-activating.
-  Settings and History are their own window (a second window, not yet ported),
-  never a mode of the pill.
+  Settings and History are their own window (`ui/settings.html`, created hidden
+  at launch), never a mode of the pill. It draws a `settings_snapshot` and
+  writes back through commands, so a list it shows is one `core` just wrote.
 - **The page is local and unprivileged.** `ui/` ships inside the binary and is
   the only origin the webview loads: no remote URL, no CDN, no inline script
   (the CSP allows `'self'` and the single inline style attribute). The page
   talks to Rust through one fixed verb list — `ready`, `card`, `gesture`,
-  `menu`, `quit` — and receives `wisper://event`, `wisper://hover` and
+  `menu`, `quit`, plus the settings window's snapshot/save/clear/copy/close —
+  and receives `wisper://event`, `wisper://hover`, `wisper://settings-tab` and
   `wisper://notice`. It has no filesystem, shell, or HTTP command, and the
   desktop's token never enters it: the page cannot reach the desktop with this
   app's credential even if it is fully compromised.
