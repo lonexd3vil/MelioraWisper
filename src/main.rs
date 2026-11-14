@@ -12,13 +12,13 @@
 //! answering with `invoke` commands. The token never enters the webview, so a
 //! compromised page cannot reach the desktop with this app's credential.
 
-// The Settings and History surfaces are not ported onto the Tauri window yet:
-// the clipboard, history and model helpers exist for them, so `core` is the one
-// module with no caller the compiler can see. The app, the pill and the host are
-// checked for dead code.
+// `core` still carries helpers no surface calls yet (the model mirror, the
+// updater), so the module keeps its dead-code allowance while the app itself is
+// checked strictly.
 #[allow(dead_code)]
 mod core;
 mod host;
+mod settings;
 mod tray;
 
 use std::path::PathBuf;
@@ -36,10 +36,11 @@ use crate::core::clipboard::ClipboardHistory;
 use crate::core::dictation::{history_text, DictationManager, TurnPhase};
 use crate::core::history::History;
 use crate::core::session::ExtensionSession;
-use crate::core::{DictationEvent, EventSink, ShellEvent, UiEvent};
+use crate::core::{DictationEvent, EventSink, SessionState, ShellEvent, UiEvent};
 
 const PILL: &str = "pill";
 const MENU: &str = "menu";
+const SETTINGS: &str = "settings";
 
 /// The gap above the Dock, and what to assume when the host cannot measure it.
 const GAP_ABOVE_DOCK: f32 = 10.;
@@ -70,6 +71,9 @@ struct Wisper {
     turn: Mutex<Turn>,
     tray: Mutex<Option<tauri::tray::TrayIcon>>,
     hotkey: Mutex<String>,
+    /// The desktop's state sentence, kept here because the Settings window
+    /// prints it and must not derive its own answer.
+    status: Mutex<(String, bool)>,
     text_scale: f32,
 }
 
@@ -107,19 +111,31 @@ fn main() {
         turn: Mutex::new(Turn::default()),
         tray: Mutex::new(None),
         hotkey: Mutex::new(hotkey_label.clone()),
+        status: Mutex::new(("Waiting for Meliora…".to_string(), false)),
         text_scale: host::text_scale(),
     });
 
     tauri::Builder::default()
         .manage(wisper.clone())
         .invoke_handler(tauri::generate_handler![
-            ready, card, gesture, menu, quit
+            ready,
+            card,
+            gesture,
+            menu,
+            quit,
+            settings_snapshot,
+            save_hotkey,
+            clear_histories,
+            copy_clipboard,
+            close_settings,
+            drag_settings
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             install_tray(&handle, &wisper, &hotkey_label);
             open_pill(&handle, &wisper);
             open_menu(&handle);
+            open_settings(&handle);
 
             // The core reports through its sink; this is the one thread that
             // turns those events into page events and OS work.
@@ -285,6 +301,59 @@ fn show_menu(handle: &AppHandle, x: f64, y: f64, height: f64) {
     let _ = menu.set_focus();
 }
 
+/// Settings and History: one window, two tabs, centred and movable.
+///
+/// It is a second window for the same reason it always was: the pill is a notch,
+/// and a notch that grows into a panel is a different product. The page asks for
+/// a snapshot and writes back through commands, so nothing it shows is derived
+/// on its side.
+fn open_settings(handle: &AppHandle) {
+    let built =
+        WebviewWindowBuilder::new(handle, SETTINGS, WebviewUrl::App("settings.html".into()))
+            .title("MelioraWisper Settings")
+            .inner_size(560., 620.)
+            .transparent(true)
+            .decorations(false)
+            .resizable(false)
+            .shadow(false)
+            .skip_taskbar(true)
+            .focused(true)
+            .center()
+            .visible(false)
+            .build();
+    let Ok(window) = built else {
+        eprintln!("meliora-wisper: the settings window was refused");
+        return;
+    };
+    let _ = window.set_position(tauri::Position::Physical(
+        handle
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| {
+                let size = monitor.size();
+                let scale = monitor.scale_factor();
+                tauri::PhysicalPosition::new(
+                    ((size.width as f64 - 560. * scale) / 2.).round() as i32,
+                    ((size.height as f64 - 620. * scale) / 2.).round() as i32,
+                )
+            })
+            .unwrap_or(tauri::PhysicalPosition::new(0, 0)),
+    ));
+}
+
+/// Bring the Settings window up on one tab. The tab is a page event, so the
+/// window owns which tab is showing and can be opened by any of the three
+/// ways in: the pill's clock and sliders, the menu, or a chord.
+fn show_settings(handle: &AppHandle, tab: &str) {
+    let Some(window) = handle.get_webview_window(SETTINGS) else {
+        return;
+    };
+    let _ = window.emit("wisper://settings-tab", tab);
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 /// Move the pill onto the display the pointer is on, bottom-centred above the
 /// Dock. The measurement is the host's: `visibleFrame` on macOS, the work area
 /// on Windows.
@@ -363,8 +432,8 @@ fn gesture(verb: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>
         }
         "commit" => commit(&handle, &state),
         "discard" => discard(&handle, &state),
-        "history" => notice(&handle, "History is moving to the new window", false),
-        "settings" => notice(&handle, "Settings are moving to the new window", false),
+        "history" => show_settings(&handle, "history"),
+        "settings" => show_settings(&handle, "general"),
         "clear" => clear_history(&handle, &state),
         other => eprintln!("meliora-wisper: unknown gesture '{other}'"),
     }
@@ -382,7 +451,8 @@ fn menu(item: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) 
             record_target(&state);
             state.dictation.toggle();
         }
-        "history" | "settings" => notice(&handle, "Settings are moving to the new window", false),
+        "history" => show_settings(&handle, "history"),
+        "settings" => show_settings(&handle, "general"),
         "clear" => clear_history(&handle, &state),
         "quit" => handle.exit(0),
         // Esc closes the popover: the window is already hidden above.
@@ -394,6 +464,98 @@ fn menu(item: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) 
 #[tauri::command]
 fn quit(handle: AppHandle) {
     handle.exit(0);
+}
+
+// ---------- settings -------------------------------------------------------
+
+/// The two tabs' whole content, read from disk at the moment it is asked for.
+#[tauri::command]
+fn settings_snapshot(wisper: tauri::State<'_, Arc<Wisper>>) -> settings::Snapshot {
+    let status = wisper
+        .status
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    settings::snapshot(
+        &wisper.store,
+        host::states(),
+        status,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Record one captured chord and re-register both of them.
+///
+/// A chord the OS refuses is written and reported as `registered: false` — the
+/// window shows that sentence rather than pretending the key works. Two chords
+/// are still one setting: whichever the window hands over, the other keeps its
+/// value, and both are registered again from the file so they can never both
+/// answer one keypress.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CapturedChord {
+    index: usize,
+    key: String,
+    ctrl: bool,
+    cmd: bool,
+    alt: bool,
+    shift: bool,
+}
+
+#[tauri::command]
+fn save_hotkey(
+    chord: CapturedChord,
+    handle: AppHandle,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<settings::Snapshot, String> {
+    let state = wisper.inner().clone();
+    let index = chord.index;
+    let spec = core::hotkey::spec_for(&chord.key, chord.ctrl, chord.cmd, chord.alt, chord.shift)
+        .ok_or_else(|| {
+            "That keystroke needs a modifier and a letter, number or named key.".to_string()
+        })?;
+    core::hotkey::write_spec(&state.store, index, &spec)?;
+    host::rebind(&state.store, state.sink.clone());
+    // The tray tooltip and the pill's hint read the chord back from the
+    // registration, so the new name arrives through the same path a launch uses.
+    (state.sink)(UiEvent::Shell(ShellEvent::HotkeysChanged));
+    let _ = handle.emit("wisper://hotkeys", &spec);
+    Ok(settings_snapshot(wisper))
+}
+
+#[tauri::command]
+fn clear_histories(handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) -> settings::Snapshot {
+    let state = wisper.inner().clone();
+    History::new(&state.store).clear();
+    ClipboardHistory::new(&state.store).clear();
+    notice(&handle, "History cleared", false);
+    settings_snapshot(wisper)
+}
+
+/// Copy one clipboard-history row back onto the clipboard. Copy only: the
+/// Settings window has the focus, so no keystroke is sent anywhere.
+#[tauri::command]
+fn copy_clipboard(index: usize, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
+    let history = ClipboardHistory::new(&wisper.store);
+    let text = history
+        .rows()
+        .get(index)
+        .cloned()
+        .ok_or_else(|| "That row is gone.".to_string())?;
+    host::copy_text(&text)
+}
+
+#[tauri::command]
+fn close_settings(window: WebviewWindow) {
+    let _ = window.hide();
+}
+
+/// Moving a borderless window. Tauri's drag-region attribute needs a window
+/// permission this app does not hand to the page, so the drag is a command:
+/// the page asks, the host moves the window that asked.
+#[tauri::command]
+fn drag_settings(window: WebviewWindow) {
+    let _ = window.start_dragging();
 }
 
 // ---------- the turn -------------------------------------------------------
@@ -569,9 +731,37 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
                 turn.polished.clear();
             }
         }
+        UiEvent::Session(session) => {
+            // The one place that decides what the desktop's state is called.
+            // The pill draws its own hint from the same values; Settings reads
+            // this sentence instead of inventing one.
+            let (text, bad) = match session {
+                SessionState::Waiting => ("Waiting for Meliora…".to_string(), false),
+                SessionState::Ready { .. } => ("Ready".to_string(), false),
+                SessionState::HealthOnly { reason, error } => (
+                    if error.is_empty() {
+                        format!("Dictation closed ({reason})")
+                    } else {
+                        error.clone()
+                    },
+                    true,
+                ),
+                SessionState::Refused { message, .. } => (message.clone(), true),
+            };
+            if let Ok(mut status) = wisper.status.lock() {
+                *status = (text, bad);
+            }
+        }
+        UiEvent::Dictation(DictationEvent::Failed { message }) => {
+            if let Ok(mut status) = wisper.status.lock() {
+                *status = (message.clone(), true);
+            }
+        }
         UiEvent::Shell(ShellEvent::Press) | UiEvent::Shell(ShellEvent::Toggle) => {
             record_target(wisper);
         }
+        UiEvent::Shell(ShellEvent::ShowSettings) => show_settings(handle, "general"),
+        UiEvent::Shell(ShellEvent::ShowHistory) => show_settings(handle, "history"),
         UiEvent::Shell(ShellEvent::HotkeysChanged) => {
             let states = host::states();
             if let Some(primary) = states.first() {
