@@ -33,7 +33,7 @@ use tokio::runtime::{Builder, Runtime};
 pub enum UiEvent {
     Session(SessionState),
     Levels(LevelFrame),
-    Interim(String),
+    Interim { text: String },
     Dictation(DictationEvent),
     Shell(ShellEvent),
 }

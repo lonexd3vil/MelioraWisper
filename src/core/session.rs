@@ -200,7 +200,7 @@ impl ExtensionSession {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                (self.sink)(UiEvent::Interim(text));
+                (self.sink)(UiEvent::Interim { text });
             }
             "transcriptFinal" => {
                 let text = payload

@@ -408,7 +408,7 @@ impl DictationManager {
                 match bridge.live_transcribe(&wav, model) {
                     Ok(text) if !text.trim().is_empty() => {
                         if this.is_current(generation) {
-                            (this.sink)(UiEvent::Interim(text));
+                            (this.sink)(UiEvent::Interim { text });
                         }
                     }
                     Ok(_) => {}
