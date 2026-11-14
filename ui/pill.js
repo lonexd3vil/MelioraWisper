@@ -14,7 +14,7 @@ const noticeText = document.getElementById("notice");
 const words = document.getElementById("words");
 
 const REST = { width: 68, height: 20 };
-const HOVER = { width: 106, height: 34 };
+const HOVER = { width: 212, height: 34 };
 const LIVE = { width: 220, height: 44 };
 const NOTICE = { width: 244, height: 56 };
 const NOTICE_MS = 2600;
