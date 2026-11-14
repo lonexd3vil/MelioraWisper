@@ -367,6 +367,23 @@ fn show_settings(handle: &AppHandle, tab: &str) {
 /// Move the pill onto the display the pointer is on, bottom-centred above the
 /// Dock. The measurement is the host's: `visibleFrame` on macOS, the work area
 /// on Windows.
+/// Give the pill a new card shape, in one native step where the host allows
+/// it.
+///
+/// A resize and then a move are two frames, and the window server commits
+/// them separately: a growing pill drops its bottom edge and is pulled back
+/// up, which reads as a lurch on every hover. The host sets the frame once;
+/// only a platform that cannot answer falls back to the two calls.
+fn resize(window: &WebviewWindow, width: f64, height: f64) {
+    if let Some(native) = host_window(window) {
+        if host::resize_above_dock(native, width as f32, height as f32) {
+            return;
+        }
+    }
+    let _ = window.set_size(LogicalSize::new(width, height));
+    place(window, width, height);
+}
+
 fn place(window: &WebviewWindow, width: f64, height: f64) {
     if let Some(native) = host_window(window) {
         host::place_at_pointer(
@@ -429,8 +446,7 @@ fn card(window: WebviewWindow, width: f64, height: f64, wisper: tauri::State<'_,
     if let Ok(mut size) = wisper.card_size.lock() {
         *size = (width, height);
     }
-    let _ = window.set_size(LogicalSize::new(width, height));
-    place(&window, width, height);
+    resize(&window, width, height);
 }
 
 /// One gesture from the card: a click, a key, or the menu.
@@ -906,11 +922,10 @@ fn spawn_hover_poll(handle: AppHandle) {
                     .lock()
                     .map(|size| *size)
                     .unwrap_or((68., 20.));
-                // The logical size is re-applied on the way over: a display at
+                // The card shape is re-applied on the way over: a display at
                 // a different scale factor would otherwise draw the same card
                 // larger or smaller than the one the page measured.
-                let _ = window.set_size(LogicalSize::new(width, height));
-                place(&window, width, height);
+                resize(&window, width, height);
                 if !window.is_visible().unwrap_or(true) {
                     let _ = window.show();
                 }
