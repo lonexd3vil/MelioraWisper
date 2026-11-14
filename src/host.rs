@@ -1,4 +1,5 @@
-//! Host: the OS-facing half — hotkey, tray, clipboard, paste.
+//! Host: the OS-facing half — hotkey, tray glyph, clipboard, paste, window
+//! placement.
 //!
 //! Everything here is allowed to know the platform. Nothing here knows the
 //! desktop's token: clipboard bytes and keystrokes are content, never
@@ -12,7 +13,6 @@ use std::time::Duration;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::core::hotkey::{self, HotkeyState};
 use crate::core::{EventSink, ShellEvent, UiEvent};
@@ -22,23 +22,6 @@ static CURRENT: Mutex<Vec<HotKey>> = Mutex::new(Vec::new());
 /// What the last registration actually did, for the pill and for Settings.
 static HOTKEYS: Mutex<Vec<HotkeyState>> = Mutex::new(Vec::new());
 static RECEIVER: Once = Once::new();
-
-thread_local! {
-    /// The menu-bar item, kept alive and reachable. `mem::forget` kept it alive
-    /// but unreachable, so a rebind left the tooltip naming the chord from
-    /// launch. Both the install and the retitle run on the main thread.
-    static TRAY: std::cell::RefCell<Option<TrayIcon>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Rename the menu-bar tooltip after a chord change.
-pub fn retitle_tray(hotkey_label: &str) {
-    TRAY.with(|slot| {
-        if let Some(tray) = slot.borrow().as_ref() {
-            let _ = tray.set_tooltip(Some(format!("MelioraWisper — {hotkey_label}")));
-        }
-    });
-}
 
 fn receiver(events: EventSink) {
     RECEIVER.call_once(move || {
@@ -184,81 +167,6 @@ pub fn states() -> Vec<HotkeyState> {
         .clone()
 }
 
-/// Build the menu-bar item. A left click opens the popover menu the view
-/// draws; no native `NSMenu` is attached, because AppKit places that menu from
-/// the status item's frame and this one reports zero height.
-pub fn install_tray(hotkey_label: &str, events: EventSink) -> bool {
-    let mut builder =
-        TrayIconBuilder::new().with_tooltip(format!("MelioraWisper — {hotkey_label}"));
-    if let Some(icon) = tray_icon() {
-        builder = builder.with_icon_templated(icon);
-    }
-    let tray = match builder.build() {
-        Ok(tray) => tray,
-        Err(error) => {
-            eprintln!("meliora-wisper: the menu-bar item was refused: {error}");
-            return false;
-        }
-    };
-
-    std::thread::Builder::new()
-        .name("wisper-tray".into())
-        .spawn(move || {
-            let receiver = TrayIconEvent::receiver();
-            while let Ok(event) = receiver.recv() {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    rect,
-                    ..
-                } = event
-                {
-                    let (x, y) = logical_tray_anchor(
-                        rect.position.x + f64::from(rect.size.width),
-                        rect.position.y + f64::from(rect.size.height),
-                    );
-                    events(UiEvent::Shell(ShellEvent::ShowMenu { x, y }));
-                }
-            }
-        })
-        .ok();
-
-    TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
-    true
-}
-
-/// Tray events carry physical pixels; GPUI window bounds are logical points.
-/// On a Retina display the raw anchor is doubled, which pushed the menu to the
-/// right edge of the screen. Convert at the OS boundary so the view can keep
-/// placing windows in logical coordinates.
-#[cfg(target_os = "macos")]
-fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    let scale: f64 = unsafe {
-        let screen: *mut AnyObject = msg_send![class!(NSScreen), mainScreen];
-        if screen.is_null() {
-            1.0
-        } else {
-            msg_send![screen, backingScaleFactor]
-        }
-    };
-    let scale = scale.max(1.0);
-    ((x / scale) as i32, (y / scale) as i32)
-}
-
-#[cfg(target_os = "windows")]
-fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    let scale = (unsafe { GetDpiForSystem() } as f64 / 96.0).max(1.0);
-    ((x / scale) as i32, (y / scale) as i32)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn logical_tray_anchor(x: f64, y: f64) -> (i32, i32) {
-    (x as i32, y as i32)
-}
-
 /// The native window the host acts on.
 ///
 /// A platform handle and nothing else: placement, click-through and the Dock
@@ -353,7 +261,7 @@ pub fn place_at_pointer(
         let width = f64::from(width);
         let x = visible.origin.x + (visible.size.width - width) / 2.0;
         let y = match placement {
-            Placement::AboveDock => visible.origin.y + f64::from(crate::ui_iced::GAP_ABOVE_DOCK),
+            Placement::AboveDock => visible.origin.y + f64::from(crate::GAP_ABOVE_DOCK),
         };
         let origin = CGPoint { x, y };
         let _: () = msg_send![ns_window, setFrameOrigin: origin];
@@ -432,7 +340,7 @@ pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: 
     let x = f64::from(work.left) + (width_px - width) / 2.0;
     let y = match placement {
         Placement::AboveDock => {
-            f64::from(work.bottom) - height - f64::from(crate::ui_iced::GAP_ABOVE_DOCK) * scale
+            f64::from(work.bottom) - height - f64::from(crate::GAP_ABOVE_DOCK) * scale
         }
     };
     let moved = unsafe {
@@ -593,62 +501,6 @@ pub fn activate_app(app: &str) {
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output();
     }
-}
-
-/// A template glyph for the menu bar: a mic capsule drawn as alpha coverage.
-/// The bundle icon cannot be used here: as a template image the system
-/// renders alpha only, so a full-bleed icon becomes a black square.
-fn tray_icon() -> Option<Icon> {
-    const SIZE: u32 = 34;
-    const SAMPLES: u32 = 4;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let mut covered = 0u32;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let px = (x as f32 + (sx as f32 + 0.5) / SAMPLES as f32) / SIZE as f32;
-                    let py = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) / SIZE as f32;
-                    if glyph_sample(px, py) {
-                        covered += 1;
-                    }
-                }
-            }
-            let alpha = ((covered * 255) / (SAMPLES * SAMPLES)) as u8;
-            let index = ((y * SIZE + x) * 4) as usize;
-            rgba[index] = 255;
-            rgba[index + 1] = 255;
-            rgba[index + 2] = 255;
-            rgba[index + 3] = alpha;
-        }
-    }
-    Icon::from_rgba(rgba, SIZE, SIZE).ok()
-}
-
-/// One sample of the glyph: a mic capsule centred at (0.5, 0.42) with a stand.
-/// Pure so the shape is testable without an image.
-fn glyph_sample(px: f32, py: f32) -> bool {
-    let head = capsule(px, py, 0.5, 0.28, 0.5, 0.52, 0.10);
-    let stand = capsule(px, py, 0.5, 0.52, 0.5, 0.72, 0.03)
-        || capsule(px, py, 0.38, 0.72, 0.62, 0.72, 0.03);
-    head || stand
-}
-
-fn distance(x: f32, y: f32, cx: f32, cy: f32) -> f32 {
-    ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
-}
-
-fn capsule(x: f32, y: f32, x1: f32, y1: f32, x2: f32, y2: f32, radius: f32) -> bool {
-    let dx = x2 - x1;
-    let dy = y2 - y1;
-    let length_sq = dx * dx + dy * dy;
-    let t = if length_sq == 0.0 {
-        0.0
-    } else {
-        (((x - x1) * dx + (y - y1) * dy) / length_sq).clamp(0.0, 1.0)
-    };
-    distance(x, y, x1 + dx * t, y1 + dy * t) <= radius
 }
 
 /// Save the clipboard, copy `text`, send the paste keystroke — and leave the
@@ -991,14 +843,6 @@ mod tests {
         assert_eq!(frontmost_app(), "CachedApp");
         assert!(started.elapsed() < std::time::Duration::from_millis(5));
         *FRONTMOST.lock().unwrap_or_else(|error| error.into_inner()) = None;
-    }
-
-    #[test]
-    fn the_tray_glyph_is_a_mic_with_an_open_background() {
-        assert!(glyph_sample(0.5, 0.40));
-        assert!(glyph_sample(0.5, 0.72));
-        assert!(!glyph_sample(0.05, 0.05));
-        assert!(!glyph_sample(0.95, 0.05));
     }
 
     /// A wait that runs out has to say so: the caller sends no keystroke on a
