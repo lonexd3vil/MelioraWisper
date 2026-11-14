@@ -1,21 +1,21 @@
-# MelioraWisper — UI spec (iced)
+# MelioraWisper — UI spec (Tauri)
 
 The surface as built. The numbers are load-bearing: the native window and the
-painted card have to agree. They live in `src/ui_iced/mod.rs` (`REST`, `HOVER`,
-`LIVE`, `NOTICE`, `WINDOW_W`, `WINDOW_H`) and in the prose below.
+drawn card have to agree. They live in `ui/pill.css` (the `.card[data-shape]`
+rules) and `ui/pill.js` (`REST`, `HOVER`, `LIVE`, `NOTICE`), with the Dock gap in
+`src/main.rs` (`GAP_ABOVE_DOCK`) — and in the prose below.
 
-> **Status.** The pill, its four states, the tape, the gestures and the menu-bar
-> item are iced and shipping. The Settings window (§5) and the tray popover are
-> not ported yet: the pill answers "Settings are moving to the new window" and
-> the menu carries the same three verbs through `ShellEvent`. Sections below
-> that describe them are the behaviour they must come back with, not code that
-> exists.
+> **Status.** The pill, its four states, the tape, the gestures, the menu-bar
+> item and the popover under it are drawn by the webview and shipping. The
+> Settings window (§5) is the last surface not ported: the pill answers
+> "Settings are moving to the new window". Sections describing it are the
+> behaviour it must come back with, not code that exists.
 
 ## 1. Two windows, never one
 
 | | Pill | Settings |
 |---|---|---|
-| Native window | 300 × 64 pt, fixed, transparent | 560 × 620 pt, normal, transparent |
+| Native window | the card's own size, transparent, borderless | 560 × 620 pt, normal, transparent |
 | Card | 68 × 20 rest · 106 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 (not ported) |
 | Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
 | Kind | always-on-top, borderless (`redraw` off, mouse passthrough on the margin) | `Normal`, no titlebar, movable |
@@ -37,18 +37,19 @@ an always-on-top window, so it also stays above the focused app's window.
 The measurement is taken when the window opens; moving the Dock while Wisper
 runs leaves the pill where it was until the next launch.
 
-The card grows and shrinks inside that fixed frame, bottom-centred, so no native
-edge moves on hover and the notch cannot drift or jitter. Nothing resizes the
-window at runtime: resizing this window made the hover card draw at double
-scale, with its label clipped at the frame's edge.
+The window is the card, so there is no transparent margin that could swallow a
+click beside the pill: a click outside the notch reaches the app behind it
+because the window is not there. The two sizes are reconciled rather than
+tweened together — growing resizes the frame at once and the card animates
+inside it, shrinking waits the 200 ms tween so the frame is never wider than
+what it draws for longer than the animation — and every resize re-runs the
+Dock-aware placement, because the frame is anchored by its bottom edge.
 
 The transparent window means the card draws its own capsule and rim; there is no
-window blur to clip, so no native corner masking is needed. The frame is larger
-than the rest card, and its margin still belongs to the window, so the margin is
-made click-through: whenever the pointer is off the card the window is told to
-ignore mouse events (`window::enable_mouse_passthrough`, the platform's own
-switch), and a click on an input field beside the pill lands in that field
-instead of on the pill.
+window blur to clip, so no native corner masking is needed. Tauri is asked for
+`transparent`, `decorations: false`, `shadow: false` and `always_on_top`, and
+the host clears the AppKit backdrop and removes the window shadow so a
+rounded card does not sit on an opaque rectangle.
 
 ## 2. Material and ink
 
@@ -61,9 +62,10 @@ instead of on the pill.
   at 0x2a.
 - Font: SF Pro Text on macOS, Segoe UI on Windows — system only. Pill text
   10.5–11pt, settings labels 12.5pt, settings detail 11pt.
-- Icons are drawn, not rasterised: the mic, clock and sliders are `canvas`
-  paths in `src/ui_iced/mod.rs`, so they scale with the display and carry no
-  asset or bitmap step.
+- Icons are inline SVG strokes in `ui/index.html`: they scale with the display,
+  take their colour from the ink token (`currentColor`), and carry no asset or
+  bitmap step. The menu-bar glyph is the exception — a template image is alpha
+  only, so it is drawn at runtime in `src/tray.rs`.
 
 ## 3. The pill, state by state
 
@@ -75,10 +77,12 @@ instead of on the pill.
 | Polishing | 220 × 44 | the same card with the tape folded into a spinning ring |
 | Notice | 244 × 56 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
-Hover is the pointer's own position over the card, polled rather than trusted to
-enter/leave events: this is a non-activating panel, and a pointer that leaves
-without the window ever becoming key produces no leave. Polling is the only
-source that keeps working here. Hovering an option tints it and names it; clicking it does the
+Hover is the pointer's own position over the frame, polled in Rust
+(`spawn_hover_poll`, 33 ms) and sent to the page as `wisper://hover`, rather than
+trusted to enter/leave events: this is a non-activating window, and a pointer
+that leaves without the window ever becoming key does not always produce a
+leave. A shape change resizes the frame under the pointer, which is the other
+reason the answer has to come from the cursor and not from the page. Hovering an option tints it and names it; clicking it does the
 thing:
 
 - **mic** — start hands-free recording (or finish a live turn).
@@ -203,10 +207,11 @@ for a paste that just landed.
 
 ## 6. Motion
 
-- Shape changes are one 200ms ease-out tween (`ease_out`, cubic) of both the
-  card's size and how far the options are out, driven by
-  `Window::request_animation_frame`. A hover that ends mid-open closes from
-  where it is, never from a stale size.
+- Shape changes are one 200ms ease-out tween of both the card's size and how
+  far the options are out: CSS transitions on the card
+  (`cubic-bezier(0.22, 1, 0.36, 1)`), with the native frame following as
+  described in §1. A hover that ends mid-open closes from where it is, never
+  from a stale size.
 - The options unfurl rather than fade: each button's width grows from 0 inside
   an `overflow_hidden` row, and because the row stays centred the mic does not
   move while they come out.
@@ -233,8 +238,10 @@ goes to the desktop's transcribe route for STT and the Brain for polish; the
 clip is not kept after the request.
 
 `src/core` produces `UiEvent` values over an `EventSink`: session state,
-level frames, interim/final turns, shell verbs. The view never calls the
-desktop directly and never sees the token. Insertion runs in the view because
+level frames, interim/final turns, shell verbs. `src/main.rs` is the only
+consumer: it performs the OS work (paste, tray, placement), then emits the event
+to the page as `wisper://event`. The page never calls the desktop, never sees the
+token, and writes every string it receives with `textContent`. Insertion runs in the view because
 the keystroke belongs to the focused app, and it first re-activates the app
 the turn started in — a click on ✓ moves focus to the pill, and a paste
 follows focus. The hand-back is checked, not assumed: the wait for that app to
