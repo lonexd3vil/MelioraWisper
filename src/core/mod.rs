@@ -3,7 +3,7 @@
 //! The rule this module keeps: the core never touches a window. It reads the
 //! desktop's discovery file, holds the single event socket, runs the dictation
 //! state machine, and reports through `EventSink`. Pixels, focus and platform
-//! handles stay in `src/ui` and `src/host.rs`.
+//! handles stay in `src/main.rs`, `src/host.rs` and the card in `ui/`.
 
 pub mod bridge;
 pub mod clipboard;
@@ -21,10 +21,15 @@ pub mod snippets;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use serde::Serialize;
 use tokio::runtime::{Builder, Runtime};
 
 /// One event from the core to the view. The view never calls the desktop.
-#[derive(Debug, Clone)]
+///
+/// Serialized for the webview as `{"kind": "levels", …}` and friends: the page
+/// draws these, it does not reinterpret them.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UiEvent {
     Session(SessionState),
     Levels(LevelFrame),
@@ -34,7 +39,8 @@ pub enum UiEvent {
 }
 
 /// Whether the desktop can be used right now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
 pub enum SessionState {
     Waiting,
     HealthOnly { reason: String, error: String },
@@ -44,7 +50,8 @@ pub enum SessionState {
 
 /// One ~60 Hz meter frame, straight from `voiceLevel`. Post-AEC smoothed
 /// values from the desktop's own UI — never recomputed here.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LevelFrame {
     /// Loudness above this Mac's own noise floor: 0 is the floor, 1 is a voice
     /// close to full scale. A quiet room reads 0 rather than a small number, so
@@ -61,7 +68,8 @@ pub struct LevelFrame {
 }
 
 /// Dictation turns, as the state machine sees them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
 pub enum DictationEvent {
     Listening,
     /// The turn switched between hold-to-talk and hands-free (a double
@@ -101,7 +109,8 @@ pub enum DictationEvent {
 }
 
 /// Verbs from the menu bar / tray and the global hotkey.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "verb", rename_all = "camelCase")]
 pub enum ShellEvent {
     /// Hotkey pressed: hold to talk.
     Press,
@@ -113,13 +122,6 @@ pub enum ShellEvent {
     ShowSettings,
     ShowHistory,
     ClearHistory,
-    /// The menu-bar item was clicked: open the popover menu under it. The
-    /// anchor is the status item's screen rect, which the click event carries —
-    /// `TrayIcon::rect()` reports a zero-height frame, so it cannot be used.
-    ShowMenu {
-        x: i32,
-        y: i32,
-    },
     /// Settings saved a chord: the pill's label reads the registered chords
     /// again instead of keeping the launch-time name.
     HotkeysChanged,
@@ -128,8 +130,8 @@ pub enum ShellEvent {
 
 pub type EventSink = Arc<dyn Fn(UiEvent) + Send + Sync + 'static>;
 
-/// GPUI owns the main thread and its own executor; the voice socket gets a
-/// dedicated worker pool so a slow desktop handshake can never stall a frame.
+/// The core's own executor; the webview owns the main thread, so the voice
+/// socket gets a dedicated worker pool and can never stall a frame.
 pub fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
