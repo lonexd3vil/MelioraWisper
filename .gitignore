@@ -1,6 +1,9 @@
 # Rust
 /target/
 
+# Tauri's generated permission schemas
+/gen/
+
 # OS
 .DS_Store
 
