@@ -820,17 +820,31 @@ fn spawn_hover_poll(handle: AppHandle) {
                 let Some(window) = handle.get_webview_window(PILL) else {
                     continue;
                 };
-                let (Ok(position), Ok(size), Ok(cursor)) = (
-                    window.outer_position(),
-                    window.outer_size(),
-                    handle.cursor_position(),
-                ) else {
-                    continue;
+                let native = host_window(&window);
+                // The pointer is asked about from the host whenever it can
+                // answer, because Tauri's own numbers mix spaces: the window
+                // origin is in backing pixels while macOS reports the cursor in
+                // points, so on a Retina display the two never overlapped and
+                // the pill could not be hovered at all. The host compares its
+                // own frame with its own cursor, which cannot disagree.
+                let inside = match native.and_then(host::pointer_inside) {
+                    Some(inside) => inside,
+                    None => match (
+                        window.outer_position(),
+                        window.outer_size(),
+                        handle.cursor_position(),
+                    ) {
+                        (Ok(position), Ok(size), Ok(cursor)) => host::inside_rect(
+                            f64::from(position.x),
+                            f64::from(position.y),
+                            f64::from(size.width),
+                            f64::from(size.height),
+                            cursor.x,
+                            cursor.y,
+                        ),
+                        _ => continue,
+                    },
                 };
-                let inside = cursor.x >= f64::from(position.x)
-                    && cursor.y >= f64::from(position.y)
-                    && cursor.x < f64::from(position.x) + f64::from(size.width)
-                    && cursor.y < f64::from(position.y) + f64::from(size.height);
                 if last != Some(inside) {
                     last = Some(inside);
                     let _ = handle.emit("wisper://hover", inside);
@@ -845,16 +859,35 @@ fn spawn_hover_poll(handle: AppHandle) {
                 if inside {
                     continue;
                 }
-                let Some(monitor) = window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
-                else {
-                    continue;
+                // The display under the pointer, again from the host when it
+                // will say: `monitor_from_point` takes the same points-vs-pixels
+                // cursor that the hit test used to get wrong, and a display
+                // chosen by a mismatched coordinate is the wrong one on every
+                // multi-monitor desk at a non-1x scale.
+                let key = match host::pointer_screen() {
+                    Some((x, y, width, height)) => (
+                        x.round() as i32,
+                        y.round() as i32,
+                        width.round() as u32,
+                        height.round() as u32,
+                    ),
+                    None => {
+                        let Ok(cursor) = handle.cursor_position() else {
+                            continue;
+                        };
+                        let Some(monitor) =
+                            window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
+                        else {
+                            continue;
+                        };
+                        (
+                            monitor.position().x,
+                            monitor.position().y,
+                            monitor.size().width,
+                            monitor.size().height,
+                        )
+                    }
                 };
-                let key = (
-                    monitor.position().x,
-                    monitor.position().y,
-                    monitor.size().width,
-                    monitor.size().height,
-                );
                 if last_monitor == Some(key) {
                     continue;
                 }
