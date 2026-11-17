@@ -924,10 +924,18 @@ fn spawn_hover_poll(handle: AppHandle) {
                     .unwrap_or((68., 20.));
                 // The card shape is re-applied on the way over: a display at
                 // a different scale factor would otherwise draw the same card
-                // larger or smaller than the one the page measured.
-                resize(&window, width, height);
-                if !window.is_visible().unwrap_or(true) {
-                    let _ = window.show();
+                // larger or smaller than the one the page measured. AppKit's
+                // window calls are main-thread-only; moving the pill to the
+                // other display from this poll thread traps the process, so
+                // the frame change is handed back to the event loop.
+                let window = window.clone();
+                if let Err(error) = handle.run_on_main_thread(move || {
+                    resize(&window, width, height);
+                    if !window.is_visible().unwrap_or(true) {
+                        let _ = window.show();
+                    }
+                }) {
+                    eprintln!("meliora-wisper: could not move the pill: {error}");
                 }
             }
         })
