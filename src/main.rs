@@ -197,6 +197,11 @@ fn open_pill(handle: &AppHandle, wisper: &Arc<Wisper>) {
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
+        // The pill is deliberately non-activating. Without this, the first
+        // click after another app is frontmost only activates Wisper and is
+        // swallowed by the webview, so History/Settings appear dead until a
+        // second click. The page must receive that first mouse-up itself.
+        .accept_first_mouse(true)
         .visible(false)
         .build();
     let Ok(window) = built else {
@@ -230,6 +235,7 @@ fn open_menu(handle: &AppHandle) {
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(true)
+        .accept_first_mouse(true)
         .visible(false)
         .build();
     let Ok(window) = built else {
@@ -328,6 +334,7 @@ fn open_settings(handle: &AppHandle) {
             .shadow(false)
             .skip_taskbar(true)
             .focused(true)
+            .accept_first_mouse(true)
             .center()
             .visible(false)
             .build();
