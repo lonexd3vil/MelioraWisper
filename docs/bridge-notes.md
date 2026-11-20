@@ -10,12 +10,12 @@ both — not a second contract.
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/health` (no auth) | gate state before a token exists; `entitled`, `reason`, `error`, `nonce` |
+| `GET /v1/health` (no auth) | gate state before a token exists; `entitled`, `reason`, `error`, `risk_nonce` |
 | discovery file `meliora-extensions.json` | per-launch `port` + `token`; `protocol: 2`, live `pid` required |
 | `POST /v1/transcribe` | one finished 16 kHz mono WAV per turn; Wisper captures locally, the desktop transcribes |
 | `WS /v1/voice/events?token=` | `voiceLevel` (~60 Hz), `transcriptInterim`, `transcriptFinal`, `assistantPhase`; first frame is `hello` (`meliora-wisper`) |
 | `POST /v1/inference/chat {target: brain, stream: false}` | one polish call per dictation with the cleanup system prompt |
-| `POST /v1/risk` | one advisory observation when the desktop serves while refusing; evidence only (status + capabilities), nonce-bound |
+| `POST /v1/risk` | one advisory observation when the desktop serves while refusing; evidence only (status + capabilities), bound to the health answer's `risk_nonce` |
 
 ## Not used, on purpose
 
