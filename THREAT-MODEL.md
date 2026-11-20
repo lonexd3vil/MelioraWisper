@@ -374,7 +374,7 @@ POST /v1/risk   (authenticated with the same per-launch token)
   "severity": "hard",
   "subject": "melioradesktop",
   "observedAt": 1767225600,
-  "nonce": "<issued by GET /v1/health>",
+  "risk_nonce": "<issued by GET /v1/health>",
   "evidence": { "status": 200, "capabilities": ["voice", "inference"] }
 }
 ```
@@ -385,8 +385,9 @@ POST /v1/risk   (authenticated with the same per-launch token)
 - **Bounded and redacted.** Counts, status codes, capability names. No file
   paths, no transcripts, no clipboard contents, no audio, no host
   fingerprints. A payload over the size cap is refused whole.
-- **Nonce-bound and rate-limited.** A replayed or stale nonce is dropped; a
-  flood is a flood, not a signal.
+- **Nonce-bound and rate-limited.** A replayed or stale `risk_nonce` is
+  dropped; a flood is a flood, not a signal. The signal carries the listener's
+  per-launch `risk_nonce`, never the lease's signed `nonce` claim.
 - **Advisory.** The desktop may ignore it. That is a feature.
 
 ### 3.2 What Wisper may report
