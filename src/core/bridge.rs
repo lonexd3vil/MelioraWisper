@@ -274,8 +274,12 @@ pub struct Health {
     pub reason: String,
     #[serde(default)]
     pub error: String,
-    #[serde(default)]
-    pub nonce: String,
+    /// The listener's per-launch value, published as `risk_nonce`: the field
+    /// `POST /v1/risk` takes. It is not the lease's signed `nonce` claim, which
+    /// names the health key — two fields, two jobs, and the answer spells them
+    /// differently since the rename.
+    #[serde(default, rename = "risk_nonce")]
+    pub risk_nonce: String,
 }
 
 impl Health {
