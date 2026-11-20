@@ -241,13 +241,13 @@ pub fn report_observation(
     severity: &str,
     status: u16,
     capabilities: &[String],
-    nonce: &str,
+    risk_nonce: &str,
 ) {
     let body = risk_signal(
         EXTENSION_BUILD,
         signal,
         severity,
-        nonce,
+        risk_nonce,
         status,
         capabilities,
     );
@@ -279,7 +279,7 @@ fn maybe_report_risk(info: &Discovery, health: &Health) {
         "warn",
         200,
         &health.capabilities,
-        &health.nonce,
+        &health.risk_nonce,
     );
 }
 
@@ -289,7 +289,7 @@ pub fn risk_signal(
     extension_build: &str,
     signal: &str,
     severity: &str,
-    nonce: &str,
+    risk_nonce: &str,
     status: u16,
     capabilities: &[String],
 ) -> Value {
@@ -300,7 +300,7 @@ pub fn risk_signal(
         "severity": severity,
         "subject": "melioradesktop",
         "observedAt": chrono::Utc::now().timestamp(),
-        "nonce": nonce,
+        "risk_nonce": risk_nonce,
         "evidence": { "status": status, "capabilities": capabilities },
     })
 }
@@ -308,6 +308,25 @@ pub fn risk_signal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_risk_body_names_the_field_the_route_takes() {
+        // `POST /v1/risk` reads `risk_nonce`. A body keyed `nonce` is refused
+        // as a replay, which is what the rename left behind in this client.
+        let signal = risk_signal("b", "health_only_while_listening", "warn", "n", 200, &[]);
+        assert_eq!(signal["risk_nonce"], "n");
+        assert!(signal.get("nonce").is_none());
+    }
+
+    #[test]
+    fn health_reads_the_per_launch_value_from_risk_nonce() {
+        let health: Health = serde_json::from_str(
+            r#"{"ok":true,"entitled":true,"reason":"","error":"","risk_nonce":"abc"}"#,
+        )
+        .expect("the answer parses");
+        assert_eq!(health.risk_nonce, "abc");
+        assert!(health.is_entitled());
+    }
 
     #[test]
     fn risk_signal_carries_no_transcript_and_no_token() {
