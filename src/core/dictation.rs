@@ -797,7 +797,7 @@ fn check_serving_while_refused(bridge: &Bridge) {
             "hard",
             200,
             &health.capabilities,
-            &health.nonce,
+            &health.risk_nonce,
         );
     }
 }
