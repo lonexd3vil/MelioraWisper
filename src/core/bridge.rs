@@ -183,6 +183,7 @@ fn refusal_code(status: u16, server_code: &str) -> String {
             | "machine_not_bound"
             | "entitlement_unverified"
             | "lease_unconfigured"
+            | "cloud_audio_not_enabled"
     ) {
         return server_code.to_string();
     }
@@ -824,6 +825,10 @@ mod tests {
         );
         assert_eq!(refusal_code(401, ""), "sign_in_required");
         assert_eq!(refusal_code(403, ""), "build_not_entitled");
+        assert_eq!(
+            refusal_code(403, "cloud_audio_not_enabled"),
+            "cloud_audio_not_enabled"
+        );
     }
 
     #[test]
