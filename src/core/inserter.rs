@@ -89,6 +89,9 @@ pub fn refusal_message(code: &str) -> String {
         "build_not_entitled" => {
             "This Wisper build is not entitled. Reinstall Wisper from its release.".to_string()
         }
+        "cloud_audio_not_enabled" => {
+            "Wisper can only use on-device speech. Meliora Desktop is set to a cloud speech engine; choose a local model in Meliora Desktop settings, then try again.".to_string()
+        }
         "lease_invalid"
         | "lease_revoked"
         | "machine_not_bound"
@@ -139,6 +142,7 @@ mod tests {
     fn gate_codes_become_sentences() {
         assert!(refusal_message("entitlement_required").contains("paid"));
         assert!(refusal_message("sign_in_required").contains("Sign in"));
+        assert!(refusal_message("cloud_audio_not_enabled").contains("local model"));
     }
 
     #[test]
