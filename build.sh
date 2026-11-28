@@ -94,6 +94,10 @@ if [ "$TARGET" = mac ]; then
   if [ "$DRY" = 1 ]; then echo "  + rm -rf $APP"; else rm -rf "$APP"; fi
   run mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   run cp "$BINARY" "$APP/Contents/MacOS/meliora-wisper"
+  # The Dock and Finder icon. Without this the bundle had the generic app
+  # icon: Tauri's bundler is off (`bundle.active` is false), so nothing else
+  # copies the icon into the hand-assembled .app.
+  run cp icons/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 
   PLIST="$APP/Contents/Info.plist"
   if [ "$DRY" = 1 ]; then echo "  + write $PLIST"
@@ -110,6 +114,7 @@ if [ "$TARGET" = mac ]; then
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>meliora-wisper</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSUIElement</key><true/>
