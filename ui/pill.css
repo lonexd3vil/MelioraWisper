@@ -2,7 +2,7 @@
  *
  *   rest    68 × 20   one mic
  *   hover  212 × 34   mic, then History and Settings, named
- *   live   220 × 44   dot, tape, ✓, ✕
+ *   live   300 × 44   dot, tape, the realtime words, ✓, ✕
  *   notice 244 × 56+  mark, then the sentence over up to three lines
  *
  * Only the current shape is displayed; the others are laid out already so a
@@ -35,7 +35,7 @@
 }
 
 .card[data-shape="live"] {
-  width: 220px;
+  width: 300px;
   height: 44px;
   padding: 0 10px 0 12px;
   border-radius: 22px;
@@ -223,8 +223,8 @@
 }
 
 .card[data-words="on"] .words {
-  flex: 1 1 76px;
-  max-width: 96px;
+  flex: 1 1 150px;
+  max-width: 176px;
   opacity: 1;
 }
 
