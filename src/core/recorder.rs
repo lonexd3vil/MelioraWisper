@@ -123,6 +123,62 @@ const SPEAKING_HOLD_FRAMES: u32 = 12;
 /// final chunk of a turn is whatever audio arrived before the stop.
 pub const TRANSCRIPTION_CHUNK_SECONDS: u32 = 5;
 
+/// Realtime phrases. A phrase is cut at the quietest moment of a pause once it
+/// is at least [PHRASE_MIN_SECONDS] long, and at the quietest moment available
+/// once it reaches [PHRASE_MAX_SECONDS] even if the speaker never paused. Cutting
+/// at a pause keeps a word from being split across two transcriptions, and the
+/// ceiling stays inside the desktop's eight-second live window.
+pub const PHRASE_MIN_SECONDS: f32 = 2.5;
+pub const PHRASE_MAX_SECONDS: f32 = 7.5;
+
+/// The window a pause is measured over, and how quiet it has to be.
+const PAUSE_WINDOW_SECONDS: f32 = 0.03;
+const PAUSE_LEVEL: f32 = 0.012;
+
+/// Where to end the phrase that starts at sample [from], or `None` to wait.
+///
+/// [samples] are interleaved with [channels]; the answer is a sample index on a
+/// frame boundary. Before the ceiling only a real pause qualifies; at the
+/// ceiling the quietest window wins, so a speaker who never stops still gets a
+/// phrase every few seconds.
+pub fn phrase_cut(
+    samples: &[f32],
+    channels: usize,
+    rate: u32,
+    from: usize,
+    min_seconds: f32,
+    max_seconds: f32,
+) -> Option<usize> {
+    let channels = channels.max(1);
+    let frame = |seconds: f32| (seconds * rate as f32) as usize * channels;
+    let available = samples.len().saturating_sub(from);
+    let min = frame(min_seconds);
+    let max = frame(max_seconds);
+    if available < min {
+        return None;
+    }
+    let window = frame(PAUSE_WINDOW_SECONDS).max(channels);
+    let end = from + available.min(max);
+    let mut best: Option<(f32, usize)> = None;
+    let mut at = from + min;
+    while at + window <= end {
+        let slice = &samples[at..at + window];
+        let energy =
+            (slice.iter().map(|value| value * value).sum::<f32>() / slice.len() as f32).sqrt();
+        if best.is_none_or(|(quietest, _)| energy < quietest) {
+            best = Some((energy, at + window / 2));
+        }
+        at += window;
+    }
+    let (quietest, cut) = best?;
+    let cut = cut - cut % channels;
+    if available >= max || quietest < PAUSE_LEVEL {
+        Some(cut)
+    } else {
+        None
+    }
+}
+
 struct Active {
     stop: Sender<()>,
     join: JoinHandle<Result<(), String>>,
@@ -827,6 +883,66 @@ impl LocalRecorder {
         finalise(&paused.samples, paused.channels, paused.rate).ok()
     }
 
+    /// Take the next realtime phrase, cut at a pause (see [`phrase_cut`]), as a
+    /// 16 kHz mono WAV, and move the boundary past it. `None` until a phrase is
+    /// ready.
+    pub fn take_phrase(&self) -> Option<Vec<u8>> {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let active = active.as_ref()?;
+        let samples = active
+            .samples
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut boundary = self
+            .next_chunk_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let cut = phrase_cut(
+            &samples,
+            active.channels,
+            active.rate,
+            *boundary,
+            PHRASE_MIN_SECONDS,
+            PHRASE_MAX_SECONDS,
+        )?;
+        let wav = wav_16k_mono(&samples[*boundary..cut], active.channels, active.rate);
+        *boundary = cut;
+        Some(wav)
+    }
+
+    /// The audio after the last phrase boundary, live or paused, as a 16 kHz
+    /// mono WAV. `None` when less than a fifth of a second is left: there is
+    /// nothing in it worth a transcription.
+    pub fn tail_wav(&self) -> Option<Vec<u8>> {
+        let from = *self
+            .next_chunk_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let slice = |samples: &Arc<Mutex<Vec<f32>>>, channels: usize, rate: u32| {
+            let samples = samples.lock().unwrap_or_else(|error| error.into_inner());
+            let from = from.min(samples.len());
+            (samples.len() - from >= (rate as usize / 5) * channels)
+                .then(|| wav_16k_mono(&samples[from..], channels, rate))
+        };
+        if let Some(active) = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+        {
+            return slice(&active.samples, active.channels, active.rate);
+        }
+        let paused = self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let paused = paused.as_ref()?;
+        slice(&paused.samples, paused.channels, paused.rate)
+    }
+
     /// Give up on the current capture: close the stream and drop the samples.
     pub fn discard(&self) {
         if let Some(active) = self
@@ -1123,6 +1239,46 @@ fn wav_16k_mono(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn speech(seconds: f32, rate: u32, level: f32) -> Vec<f32> {
+        (0..(seconds * rate as f32) as usize)
+            .map(|i| level * ((i as f32) * 0.07).sin())
+            .collect()
+    }
+
+    #[test]
+    fn a_phrase_waits_for_a_pause_and_cuts_inside_it() {
+        let rate = 16_000;
+        let mut take = speech(3.0, rate, 0.3);
+        assert_eq!(
+            phrase_cut(&take, 1, rate, 0, 2.5, 7.5),
+            None,
+            "still talking"
+        );
+        let pause_at = take.len();
+        take.extend(std::iter::repeat_n(0.0, rate as usize / 4));
+        take.extend(speech(1.0, rate, 0.3));
+        let cut = phrase_cut(&take, 1, rate, 0, 2.5, 7.5).expect("a pause is a cut");
+        assert!(cut >= pause_at && cut <= pause_at + rate as usize / 4);
+    }
+
+    #[test]
+    fn a_speaker_who_never_pauses_is_cut_at_the_ceiling() {
+        let rate = 16_000;
+        let take = speech(8.0, rate, 0.3);
+        let cut = phrase_cut(&take, 1, rate, 0, 2.5, 7.5).expect("the ceiling cuts");
+        assert!(cut <= (7.5 * rate as f32) as usize);
+        assert!(cut >= (2.5 * rate as f32) as usize);
+    }
+
+    #[test]
+    fn a_stereo_cut_lands_on_a_frame() {
+        let rate = 16_000;
+        let mut take = speech(3.0, rate, 0.3);
+        take.extend(std::iter::repeat_n(0.0, rate as usize));
+        let cut = phrase_cut(&take, 2, rate / 2, 0, 1.0, 7.5).unwrap();
+        assert_eq!(cut % 2, 0);
+    }
 
     /// A pure tone at [hz] for [seconds], which is what a voice is not, but a
     /// voice has a pitch and this is the only shape whose band an assertion can
