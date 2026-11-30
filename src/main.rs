@@ -3,7 +3,7 @@
 //! The window is a notch, not a panel: one transparent borderless frame, sized
 //! to the card it draws, at the bottom of the display just above the Dock. The
 //! pill grows from a 68 × 20 capsule to the options (106 × 34), to a live
-//! waveform with ✓ and ✕ (220 × 44), to a notice (244 × 56); the native window
+//! waveform with ✓ and ✕ (300 × 44), to a notice (244 × 56); the native window
 //! follows the card, bottom-anchored, so the notch never drifts.
 //!
 //! Rust owns everything that is not a pixel — the hotkey, the microphone, the
