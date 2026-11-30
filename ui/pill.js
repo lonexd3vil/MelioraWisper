@@ -15,7 +15,7 @@ const words = document.getElementById("words");
 
 const REST = { width: 68, height: 20 };
 const HOVER = { width: 212, height: 34 };
-const LIVE = { width: 220, height: 44 };
+const LIVE = { width: 300, height: 44 };
 const NOTICE = { width: 244, height: 56 };
 const NOTICE_MS = 2600;
 
@@ -468,9 +468,13 @@ invoke("ready")
 
 /// The interim line, cut at the front: the newest words are the ones you can
 /// read, and the card never jumps because the row keeps its width.
+///
+/// The row is right-to-left so the ellipsis lands at the start; the words are
+/// wrapped in a first-strong isolate so they still read left to right. Without
+/// it, a sentence's closing full stop was drawn in front of its first word.
 function setWords(text) {
   const value = String(text ?? "").trim();
-  words.textContent = value;
+  words.textContent = value ? `\u2068${value}\u2069` : "";
   card.dataset.words = value ? "on" : "off";
 }
 
