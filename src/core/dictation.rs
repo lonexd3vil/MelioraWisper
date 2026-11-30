@@ -7,6 +7,7 @@
 //! paste — the same discipline as the desktop's voice turn loop.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,10 +65,17 @@ pub struct DictationManager {
     /// paste time would name Wisper itself after a click on the pill.
     target: Mutex<String>,
     recorder: LocalRecorder,
-    /// Finished chunk transcripts of the current turn, in capture order. A
-    /// long take is transcribed in fixed chunks while the mic is open and
-    /// stitched here when the single finished-file answer never arrives.
+    /// Realtime: the transcripts of the phrases this turn has finished, in
+    /// capture order. Each phrase is cut at a pause and answered while the
+    /// speaker is still talking, so a release only has the last open phrase
+    /// left to transcribe, and the pill shows the whole take as it grows.
     chunks: Mutex<Vec<String>>,
+    /// Phrase transcriptions still in flight. A release waits for them, since
+    /// their audio is already behind the boundary the tail starts at.
+    chunks_in_flight: AtomicUsize,
+    /// A phrase whose transcription failed. The phrase log then has a hole,
+    /// so the finished take is transcribed whole instead.
+    chunk_failed: AtomicBool,
 }
 
 impl DictationManager {
@@ -87,6 +95,8 @@ impl DictationManager {
             target: Mutex::new(String::new()),
             recorder: LocalRecorder::new(),
             chunks: Mutex::new(Vec::new()),
+            chunks_in_flight: AtomicUsize::new(0),
+            chunk_failed: AtomicBool::new(false),
         }
     }
 
@@ -115,6 +125,7 @@ impl DictationManager {
             .chunks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Vec::new();
+        self.chunk_failed.store(false, Ordering::SeqCst);
         (self.sink)(UiEvent::Dictation(DictationEvent::Listening));
         let this = Arc::clone(self);
         std::thread::spawn(move || {
@@ -142,41 +153,82 @@ impl DictationManager {
         });
     }
 
-    /// Transcribe the finished chunks of a live turn while the mic is open.
+    /// Realtime transcription while the mic is open.
     ///
-    /// The finished-file answer (`/v1/extensions/transcribe`) is the fast path
-    /// and is what short dictations take; a long take outlives it, and the
-    /// desktop then never sends a transcript at all. So while the turn is live
-    /// the recorder cuts fixed chunks and each one is answered as it closes, and
-    /// the answers are kept in order for the stitch when the turn ends.
+    /// The recorder cuts a phrase at each pause (or at the ceiling for a speaker
+    /// who never pauses), and each phrase is transcribed once, as it closes. The
+    /// phrases are kept in order: the pill shows them as one running
+    /// transcript, and a release only has the open tail left to transcribe.
     fn spawn_chunks(self: &Arc<Self>, generation: u64) {
         let this = Arc::clone(self);
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(250));
             if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
                 return;
             }
-            let Some(wav) = this
-                .recorder
-                .take_chunk(crate::core::recorder::TRANSCRIPTION_CHUNK_SECONDS)
-            else {
+            let Some(wav) = this.recorder.take_phrase() else {
                 continue;
             };
+            this.chunks_in_flight.fetch_add(1, Ordering::SeqCst);
             let selected = crate::core::models::read_stt_model(&this.store);
             let model = (!selected.trim().is_empty()).then_some(selected.as_str());
-            let Ok(bridge) = crate::core::bridge::Bridge::connect(&this.data_root) else {
-                return;
-            };
-            if let Ok(text) = bridge.live_transcribe(&wav, model) {
-                let trimmed = text.trim().to_string();
-                if !trimmed.is_empty() {
-                    this.chunks
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .push(trimmed);
+            let answer =
+                Bridge::connect(&this.data_root).and_then(|bridge| bridge.transcribe(&wav, model));
+            match answer {
+                Ok(text) => {
+                    let trimmed = text.trim().to_string();
+                    if !trimmed.is_empty() && this.is_current(generation) {
+                        let running = {
+                            let mut chunks = this
+                                .chunks
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            chunks.push(trimmed);
+                            crate::core::inserter::combine_chunks(&chunks)
+                        };
+                        (this.sink)(UiEvent::Interim { text: running });
+                    }
+                }
+                Err(error) => {
+                    eprintln!("meliora-wisper: a realtime phrase failed: {error}");
+                    this.chunk_failed.store(true, Ordering::SeqCst);
                 }
             }
+            this.chunks_in_flight.fetch_sub(1, Ordering::SeqCst);
         });
+    }
+
+    /// The finished phrases plus [tail], or `None` when the phrase log cannot
+    /// stand for the whole take: nothing was committed, or a phrase failed.
+    fn realtime_text(&self, tail: Option<&str>) -> Option<String> {
+        if self.chunk_failed.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut chunks = self
+            .chunks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if chunks.is_empty() {
+            return None;
+        }
+        if let Some(tail) = tail {
+            chunks.push(tail.to_string());
+        }
+        Some(crate::core::inserter::combine_chunks(&chunks))
+    }
+
+    /// Wait (bounded) for phrases still being transcribed. False when one is
+    /// still out after the wait, which leaves the phrase log incomplete.
+    fn settle_chunks(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while self.chunks_in_flight.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        true
     }
 
     /// A committed line from the socket (already announced as `Polishing` by
@@ -243,8 +295,24 @@ impl DictationManager {
     /// Transcribe the paused take, if there is one. Used by the release, which
     /// wants the words in flight before it knows whether it needs them.
     fn transcribe_paused(&self) -> Option<Result<String, BridgeError>> {
-        let wav = self.recorder.paused_wav()?;
         let selected = crate::core::models::read_stt_model(&self.store);
+        // Realtime: the phrases already hold every word up to the boundary, so
+        // only the open tail is left to transcribe. Any gap in the phrase log
+        // falls back to the whole take below.
+        if self.settle_chunks() && self.realtime_text(None).is_some() {
+            let tail = match self.recorder.tail_wav() {
+                Some(wav) => Bridge::connect(&self.data_root)
+                    .and_then(|bridge| {
+                        bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
+                    })
+                    .ok(),
+                None => Some(String::new()),
+            };
+            if let Some(text) = tail.and_then(|tail| self.realtime_text(Some(tail.trim()))) {
+                return Some(Ok(text));
+            }
+        }
+        let wav = self.recorder.paused_wav()?;
         Some(Bridge::connect(&self.data_root).and_then(|bridge| {
             bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
         }))
@@ -330,7 +398,24 @@ impl DictationManager {
                         }));
                         return;
                     }
-                    let text = crate::core::inserter::combine_chunks(&chunks);
+                    let mut parts = chunks.clone();
+                    drop(chunks);
+                    // The words after the last phrase boundary were never in a
+                    // phrase; without them a long take lost its last sentence.
+                    let selected = crate::core::models::read_stt_model(&this.store);
+                    if let Some(tail) = this.recorder.tail_wav().and_then(|wav| {
+                        Bridge::connect(&this.data_root)
+                            .and_then(|bridge| {
+                                bridge.transcribe(
+                                    &wav,
+                                    (!selected.is_empty()).then_some(selected.as_str()),
+                                )
+                            })
+                            .ok()
+                    }) {
+                        parts.push(tail);
+                    }
+                    let text = crate::core::inserter::combine_chunks(&parts);
                     this.on_final(text, this.target(), true);
                 }
             }
@@ -398,7 +483,10 @@ impl DictationManager {
                 }
                 last_frames = frames;
                 passes += 1;
-                let Some(wav) = this.recorder.snapshot(12) else {
+                // Only the open phrase: what is before the boundary is already
+                // committed text, and decoding it again would spend the
+                // desktop's minute on words the pill already shows.
+                let Some(wav) = this.recorder.tail_wav() else {
                     continue;
                 };
                 let Ok(bridge) = Bridge::connect(&this.data_root) else {
@@ -408,7 +496,10 @@ impl DictationManager {
                 match bridge.live_transcribe(&wav, model) {
                     Ok(text) if !text.trim().is_empty() => {
                         if this.is_current(generation) {
-                            (this.sink)(UiEvent::Interim { text });
+                            let running = this
+                                .realtime_text(Some(text.trim()))
+                                .unwrap_or_else(|| text.trim().to_string());
+                            (this.sink)(UiEvent::Interim { text: running });
                         }
                     }
                     Ok(_) => {}
@@ -757,10 +848,10 @@ impl Worker {
 }
 
 /// How often a live pass runs. The transcription module allows thirty
-/// requests a minute, and the batch pass that produces the transcript is one
-/// of them: two seconds leaves the speaker's final call its share instead of
-/// spending the budget on display.
-const PARTIAL_INTERVAL: Duration = Duration::from_millis(2_000);
+/// requests a minute, shared with the realtime phrases (one every three to
+/// eight seconds) and the release's tail: three seconds keeps the preview
+/// moving without starving the calls that produce the transcript.
+const PARTIAL_INTERVAL: Duration = Duration::from_millis(3_000);
 
 /// How often the pill's own meter frame is emitted while a turn is live.
 const LEVELS_INTERVAL: Duration = Duration::from_millis(16);
