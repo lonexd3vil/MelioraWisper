@@ -155,9 +155,13 @@ if [ "${#ASSETS[@]}" -eq 0 ] && [ -d "$DIST_DIR" ]; then
     ASSETS+=("${platform}=${file}")
   done <<<"$(find "$DIST_DIR" -maxdepth 1 -type f | sort)"
 fi
-[ "${#ASSETS[@]}" -gt 0 ] || die "nothing to publish: pass --asset platform=path, or build into $DIST_DIR/." 2
+[ "$DRY_RUN" -eq 1 ] || [ "${#ASSETS[@]}" -gt 0 ] || die "nothing to publish: pass --asset platform=path, or build into $DIST_DIR/." 2
 
 printf '%s: releasing %s (%s) as %s\n' "$PROG" "$VERSION" "$APP_NAME" "$TAG"
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '%s: dry run — nothing copied, no tag, no manifest.\n' "$PROG"
+  exit 0
+fi
 for asset in "${ASSETS[@]}"; do
   path="${asset#*=}"
   [ -f "$path" ] || die "asset $path does not exist." 2
@@ -168,11 +172,6 @@ for asset in "${ASSETS[@]}"; do
   fi
   printf '  %s\n' "$asset"
 done
-
-if [ "$DRY_RUN" -eq 1 ]; then
-  printf '%s: dry run — nothing copied, no tag, no manifest.\n' "$PROG"
-  exit 0
-fi
 
 # ---- the releases tree ---------------------------------------------------
 

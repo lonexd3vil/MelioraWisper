@@ -1,0 +1,293 @@
+version: 2.1
+
+# MelioraWisper on CircleCI
+# -------------------------
+#   prepare        the tag must equal v<Cargo.toml version>
+#   build-macos    cargo test, ./build.sh --mac -> MelioraWisper.app zipped
+#   build-windows  cargo test, ./build.sh --windows -> MelioraWisper.exe
+#   publish        writes the releases/ tree and attaches the assets; uploads
+#                  to the bucket when its credentials are configured
+#
+# Environment (CircleCI project settings):
+#   TOKEN / GH_TOKEN        GitHub token with Contents: read and write
+#   R2_ACCOUNT_ID           Cloudflare account id          (optional)
+#   R2_ACCESS_KEY_ID        R2 access key id               (optional)
+#   R2_SECRET_ACCESS_KEY    R2 secret access key           (optional)
+#   RELEASES_BUCKET         bucket that serves releases    (optional)
+#   RELEASES_BASE_URL       public host of that bucket     (optional)
+
+executors:
+  macos:
+    macos:
+      xcode: 16.2.0
+      resource_class: macos.m1.medium.gen1
+
+commands:
+  require-tag-version:
+    steps:
+      - run:
+          name: Tag must match the app version
+          command: |
+            set -euo pipefail
+            if [ -z "${CIRCLE_TAG:-}" ]; then
+              echo "This workflow runs on tags only (v<version>)."
+              exit 1
+            fi
+            version="$(grep -m1 '^version[[:space:]]*=' Cargo.toml | cut -d'"' -f2)"
+            if [ "v$version" != "$CIRCLE_TAG" ]; then
+              echo "tag '$CIRCLE_TAG' does not match Cargo.toml version '$version'"
+              echo "run ./create-release.sh locally, commit the bump and retag"
+              exit 1
+            fi
+            echo "releasing Meliora Wisper $version"
+
+  install-rust:
+    steps:
+      - run:
+          name: Install Rust (minimal stable)
+          command: |
+            set -euo pipefail
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            fi
+            . "$HOME/.cargo/env"
+            echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
+            cargo --version
+      - restore_cache:
+          keys:
+            - cargo-wisper-{{ arch }}-{{ checksum "Cargo.lock" }}
+            - cargo-wisper-{{ arch }}-
+      - save_cache:
+          key: cargo-wisper-{{ arch }}-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - target
+
+  stage-sha:
+    steps:
+      - run:
+          name: Checksum the artifacts
+          command: |
+            set -euo pipefail
+            shopt -s nullglob
+            files=(dist/*.zip dist/*.exe)
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "no artifact in dist/"; ls -la dist || true; exit 1
+            fi
+            for f in "${files[@]}"; do
+              if command -v shasum >/dev/null 2>&1; then
+                (cd dist && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256")
+              else
+                (cd dist && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
+              fi
+            done
+            ls -l dist
+
+jobs:
+  prepare:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - require-tag-version
+      - run:
+          name: The release scripts' self-tests
+          command: |
+            set -euo pipefail
+            python3 tool/updates_manifest.py --self-test
+            bash -n create-release.sh
+
+  build-macos:
+    executor: macos
+    steps:
+      - checkout
+      - require-tag-version
+      - install-rust
+      - run:
+          name: Test
+          no_output_timeout: 20m
+          command: cargo test
+      - run:
+          name: Build and package the .app
+          no_output_timeout: 30m
+          command: |
+            set -euo pipefail
+            ./build.sh --mac
+            mkdir -p dist
+            zip="dist/MelioraWisper-${CIRCLE_TAG}-macos.zip"
+            rm -f "$zip"
+            ditto -c -k --keepParent "dist/MelioraWisper.app" "$zip"
+            rm -rf "dist/MelioraWisper.app"
+      - stage-sha
+      - store_artifacts:
+          path: dist
+      - persist_to_workspace:
+          root: .
+          paths:
+            - dist
+
+  build-windows:
+    machine:
+      image: windows-server-2022-gui:current
+    resource_class: windows.medium
+    shell: powershell
+    steps:
+      - run:
+          name: Check out without rewriting line endings
+          command: git config --global core.autocrlf false
+      - checkout
+      - run:
+          name: Install Rust
+          command: |
+            $ErrorActionPreference = 'Stop'
+            if (-not (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe")) {
+              curl.exe -sSf -o rustup-init.exe https://win.rustup.rs/x86_64
+              .\rustup-init.exe -y --profile minimal --default-toolchain stable
+            }
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            cargo --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run:
+          name: Test, build and package the .exe
+          no_output_timeout: 40m
+          shell: bash
+          command: |
+            set -euo pipefail
+            export PATH="$USERPROFILE/.cargo/bin:$PATH"
+            cargo test
+            ./build.sh --windows
+            mkdir -p dist
+            mv "dist/MelioraWisper.exe" "dist/MelioraWisper-${CIRCLE_TAG}-windows-x64.exe"
+      - run:
+          name: Checksum the installer
+          shell: bash
+          command: |
+            set -euo pipefail
+            cd dist
+            f="MelioraWisper-${CIRCLE_TAG}-windows-x64.exe"
+            sha256sum "$f" > "$f.sha256"
+            ls -l
+      - store_artifacts:
+          path: dist
+      - persist_to_workspace:
+          root: .
+          paths:
+            - dist
+
+  publish:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          name: Write the releases tree
+          command: |
+            set -euo pipefail
+            chmod +x create-release.sh
+            ./create-release.sh --version "${CIRCLE_TAG#v}" --no-build \
+              --asset "macos=dist/MelioraWisper-${CIRCLE_TAG}-macos.zip" \
+              --asset "windows-x64=dist/MelioraWisper-${CIRCLE_TAG}-windows-x64.exe" \
+              --base-url "${RELEASES_BASE_URL:-https://assests.meliora.unravler.eu.org}"
+            find releases -maxdepth 2 -type f | sort
+      - run:
+          name: Upload to the releases bucket
+          command: |
+            set -euo pipefail
+            if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${RELEASES_BUCKET:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ]; then
+              echo "Bucket credentials are not configured — skipping upload."
+              echo "Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and RELEASES_BUCKET."
+              exit 0
+            fi
+            pip install --quiet awscli
+            export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+            export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+            endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+            folder="releases/v${CIRCLE_TAG#v}"
+            aws --endpoint-url "$endpoint" s3 cp "releases/updates.json" "s3://${RELEASES_BUCKET}/updates.json" \
+              --content-type application/json
+            aws --endpoint-url "$endpoint" s3 cp "$folder/updates.json" "s3://${RELEASES_BUCKET}/v${CIRCLE_TAG#v}/updates.json" \
+              --content-type application/json
+            for f in "$folder"/*; do
+              case "$f" in *.json) continue ;; esac
+              aws --endpoint-url "$endpoint" s3 cp "$f" "s3://${RELEASES_BUCKET}/v${CIRCLE_TAG#v}/$(basename "$f")"
+            done
+            echo "uploaded v${CIRCLE_TAG#v} to ${RELEASES_BUCKET}"
+      - run:
+          name: Publish the GitHub release
+          command: |
+            set -euo pipefail
+            token="${TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}"
+            token="$(printf '%s' "$token" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [ -z "$token" ]; then
+              echo "Set TOKEN (Contents: read and write) in this project's environment."
+              exit 1
+            fi
+            repo="$(git config --get remote.origin.url 2>/dev/null || echo "")"
+            case "$repo" in
+              https://github.com/*) repo="${repo#https://github.com/}" ;;
+              git@github.com:*) repo="${repo#git@github.com:}" ;;
+            esac
+            repo="${repo%.git}"
+            tag="$CIRCLE_TAG"
+            api="https://api.github.com"
+            notes_file="doc/release-notes/${tag#v}.md"
+            code="$(curl -sS -o /tmp/release.json -w '%{http_code}' \
+              -H "Authorization: Bearer $token" "$api/repos/$repo/releases/tags/$tag")"
+            if [ "$code" = "200" ]; then
+              id="$(python3 -c 'import json; print(json.load(open("/tmp/release.json"))["id"])')"
+              upload="https://uploads.github.com/repos/$repo/releases/$id/assets"
+            elif [ "$code" = "404" ]; then
+              body="$(python3 -c 'import json,sys,os; tag,notes=sys.argv[1],sys.argv[2]; text=open(notes).read() if os.path.exists(notes) else "Meliora Wisper "+tag; print(json.dumps({"tag_name":tag,"name":"Meliora Wisper "+tag,"body":text,"generate_release_notes":False}))' "$tag" "$notes_file")"
+              code="$(curl -sS -o /tmp/created.json -w '%{http_code}' -X POST \
+                -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+                -d "$body" "$api/repos/$repo/releases")"
+              if [ "$code" != "201" ]; then
+                echo "Failed to create release (HTTP $code):"; cat /tmp/created.json; exit 1
+              fi
+              upload="$(python3 -c 'import json; print(json.load(open("/tmp/created.json"))["upload_url"].split("{")[0])')"
+            else
+              echo "Failed to look up release (HTTP $code):"; cat /tmp/release.json; exit 1
+            fi
+            folder="releases/v${tag#v}"
+            for f in "$folder"/*; do
+              name="$(basename "$f")"
+              case "$name" in *.json) continue ;; esac
+              curl -fsS -X POST -H "Authorization: Bearer $token" \
+                -H 'Content-Type: application/octet-stream' \
+                --data-binary @"$f" "$upload?name=$name" >/dev/null
+              echo "attached $name"
+            done
+
+workflows:
+  release:
+    jobs:
+      - prepare:
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
+      - build-macos:
+          requires: [prepare]
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
+      - build-windows:
+          requires: [prepare]
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
+      - publish:
+          requires: [build-macos, build-windows]
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
