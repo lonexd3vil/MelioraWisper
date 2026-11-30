@@ -53,7 +53,7 @@ not here. This repo consumes them; it does not reinterpret them.
 - **The pill is a notch, not a panel.** One transparent borderless window,
   bottom-centre, sitting 10pt above the Dock's measured top edge, sized to the
   card it draws: 68 × 20 at rest, 212 × 34 on hover (dictate · history ·
-  settings), 220 × 44 while recording (waveform + ✓/✕, folded into a loading
+  settings), 300 × 44 while recording (waveform + ✓/✕, folded into a loading
   ring while the words are polished), 244 × 56 for a notice. Shape changes tween
   over 200ms and the window follows the card, growing at once and shrinking
   after the tween, so the frame is never a transparent band that swallows a
