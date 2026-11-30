@@ -18,7 +18,7 @@ and renders; the desktop decides and speaks.
 > style + snippets, clipboard insertion with clipboard history, dictation
 > history and the risk signal are all wired to the real contract shapes. The
 > pill is a small notch: 68 × 20 at rest, 212 × 34 with the options out on
-> hover, a 220 × 44 waveform capsule with ✓ and ✕ while recording, 244 × 56 for a
+> hover, a 300 × 44 waveform capsule with ✓ and ✕ while recording, 244 × 56 for a
 > notice. A human on macOS still needs to accept
 > the microphone prompt for Wispr, press the hotkey in a real app, and watch the
 > paste land.
