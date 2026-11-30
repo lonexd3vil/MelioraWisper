@@ -15,7 +15,7 @@ rules) and `ui/pill.js` (`REST`, `HOVER`, `LIVE`, `NOTICE`), with the Dock gap i
 | | Pill | Settings |
 |---|---|---|
 | Native window | the card's own size, transparent, borderless | 560 × 620 pt, normal, transparent |
-| Card | 68 × 20 rest · 212 × 34 hover · 220 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
+| Card | 68 × 20 rest · 212 × 34 hover · 300 × 44 recording · 244 × 56 notice | 560 × 620, radius 18 |
 | Placement | bottom centre, 10pt above the top of the Dock | centred on the primary display |
 | Kind | always-on-top, borderless (`redraw` off, mouse passthrough on the margin) | `Normal`, no titlebar, movable |
 
@@ -72,8 +72,8 @@ rounded card does not sit on an opaque rectangle.
 |---|---|---|
 | Rest | 68 × 20 | one mic glyph (ink-2 when the desktop is ready, ink-3 otherwise) |
 | Hover | 212 × 34 | the same mic, then **History** and **Settings**, each an icon with its word, unfurling out of it |
-| Recording | 220 × 44 | state dot, a scrolling tape of the last second, the interim line's tail, ✓ and ✕ |
-| Polishing | 220 × 44 | the same card with the tape gathered into three bouncing dots |
+| Recording | 300 × 44 | state dot, a scrolling tape of the last second, the interim line's tail, ✓ and ✕ |
+| Polishing | 300 × 44 | the same card with the tape gathered into three bouncing dots |
 | Notice | 244 × 56 | ✓ in mint / ✕ in red, then the sentence wrapped over up to three lines — a refusal is never cut mid-word |
 
 Hover is the pointer's own position over the frame, polled in Rust
@@ -153,7 +153,7 @@ speech or while the turn is hands-free, grey otherwise.
 
 When the words are handed off to be polished, the mic is closed and there is no
 signal left to draw, so the row gives way to three dots that rise and settle out
-of step — Wispr Flow's own "working" state, and cheaper to read at 220 × 44 than
+of step — Wispr Flow's own "working" state, and cheaper to read at 300 × 44 than
 a spinning ring. The bars stop where they are and the dots carry the movement, so
 the card never looks frozen between speaking and the paste.
 
