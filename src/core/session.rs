@@ -19,8 +19,27 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::core::bridge::{find_discovery, Bridge, BridgeError, Discovery, Health, PROTOCOL};
 use crate::core::{runtime, EventSink, LevelFrame, SessionState, UiEvent};
 
-const EXTENSION_ID: &str = "meliora-wisper";
+pub(crate) const EXTENSION_ID: &str = "meliora-wisper";
 const EXTENSION_BUILD: &str = "meliora-wisper-0.1.0";
+
+/// The first frame on the event socket: who this app is.
+///
+/// `namespaces` is a claim about what to *show* in Settings → Extensions, not a
+/// grant — the transport still refuses a namespace the reader turned off — and
+/// it is what gives the gear its switches before the first request.
+pub(crate) fn hello_frame() -> Value {
+    json!({
+        "type": "hello",
+        "payload": {
+            "id": EXTENSION_ID,
+            "name": "MelioraWisper",
+            "developer": "Meliora",
+            "description": "Dictate anywhere; polish with the Brain; paste where you type.",
+            "logo": logo(),
+            "namespaces": ["voice"]
+        }
+    })
+}
 
 /// The app's own artwork, inlined: the desktop takes a logo only as a data
 /// URI (never a path or a URL), under 24 KB.
@@ -149,16 +168,7 @@ impl ExtensionSession {
                 BridgeError::NotRunning("Meliora Desktop is not answering yet.".into())
             })?;
 
-        let hello = json!({
-            "type": "hello",
-            "payload": {
-                "id": EXTENSION_ID,
-                "name": "MelioraWisper",
-                "developer": "Meliora",
-                "description": "Dictate anywhere; polish with the Brain; paste where you type.",
-                "logo": logo()
-            }
-        });
+        let hello = hello_frame();
         let _ = socket.send(Message::Text(hello.to_string().into())).await;
 
         while let Some(frame) = socket.next().await {
@@ -318,6 +328,15 @@ pub fn risk_signal(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_hello_names_this_app_and_what_it_uses() {
+        let frame = hello_frame();
+        assert_eq!(frame["type"], "hello");
+        assert_eq!(frame["payload"]["id"], EXTENSION_ID);
+        // The gear draws these before the first request; they grant nothing.
+        assert_eq!(frame["payload"]["namespaces"], serde_json::json!(["voice"]));
+    }
+
     use super::*;
 
     #[test]
