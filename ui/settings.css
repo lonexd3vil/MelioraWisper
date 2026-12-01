@@ -409,3 +409,62 @@ button.row:hover {
   font-size: 10.5px;
   margin-left: 10px;
 }
+
+/* Engine status ----------------------------------------------------------- */
+
+.engine-row {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  flex: none;
+}
+
+.chip {
+  font-size: 10px;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: var(--wash);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.chip.good {
+  background: rgba(143, 227, 198, 0.14);
+  color: var(--mint);
+}
+
+.chip.info {
+  background: rgba(143, 180, 255, 0.14);
+  color: #9db8ff;
+}
+
+.chip.warn {
+  background: rgba(255, 154, 154, 0.14);
+  color: var(--red);
+}
+
+.chip.muted {
+  color: var(--ink-3);
+}
+
+.variant-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--ink-2);
+}
+
+.variant .chip {
+  margin-left: 2px;
+  padding: 2px 5px;
+  font-size: 9.5px;
+}
