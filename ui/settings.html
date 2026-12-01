@@ -22,6 +22,7 @@
 
       <nav class="tabs" aria-label="Settings sections">
         <button class="tab is-on" data-tab="general">General</button>
+        <button class="tab" data-tab="ai">Speech &amp; AI</button>
         <button class="tab" data-tab="history">History</button>
       </nav>
 
@@ -86,6 +87,49 @@
               </span>
             </button>
           </div>
+        </section>
+
+        <section class="pane hidden" id="pane-ai" aria-labelledby="heading">
+          <p class="note lead" id="ai-sync">Reading Meliora’s settings…</p>
+
+          <div id="ai-speech" hidden>
+            <h2 class="section">Speech to text</h2>
+            <div class="rows">
+              <label class="row field">
+                <span class="row-text">
+                  <span class="row-title">Engine</span>
+                  <span class="row-detail" id="engine-detail">What turns your voice into words.</span>
+                </span>
+                <select id="engine" class="select" aria-label="Speech to text engine"></select>
+              </label>
+            </div>
+          </div>
+
+          <div id="ai-chat" hidden>
+            <h2 class="section">Polish</h2>
+            <div class="rows">
+              <label class="row field">
+                <span class="row-text">
+                  <span class="row-title">Provider</span>
+                  <span class="row-detail">Where the cleaned-up text comes from.</span>
+                </span>
+                <select id="provider" class="select" aria-label="Polish provider"></select>
+              </label>
+              <label class="row field">
+                <span class="row-text">
+                  <span class="row-title">Model</span>
+                  <span class="row-detail" id="model-detail"></span>
+                </span>
+                <select id="model" class="select" aria-label="Polish model"></select>
+              </label>
+            </div>
+          </div>
+
+          <p class="note" id="ai-note">
+            These are kept in Meliora (Settings → Extensions → MelioraWisper),
+            so a change made there shows here and a change made here shows
+            there.
+          </p>
         </section>
 
         <section class="pane hidden" id="pane-history" aria-labelledby="heading">
