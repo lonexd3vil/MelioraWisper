@@ -15,6 +15,23 @@ use std::time::{Duration, Instant};
 /// mic. Long enough to catch a double tap, short enough to feel like a release.
 pub const DOUBLE_PRESS_MS: u64 = 260;
 
+/// A hold shorter than this is a tap, not a dictation. Holding the key is the
+/// gesture; tapping it is how the double tap that starts hands-free begins, so a
+/// tap that is not followed by a second one is told what to do instead of being
+/// silently discarded.
+pub const TAP_MAX_MS: u64 = 1_000;
+
+/// How long after a tap's release a second press may arrive and turn the turn
+/// into a hands-free one.
+pub const DOUBLE_TAP_WINDOW_MS: u64 = 380;
+
+/// A take at least this long counts as a long dictation: its words are shown on
+/// a card with a Copy button once they are in, and cancelling it offers an Undo.
+pub const LONG_TAKE_SECS: u64 = 8;
+
+/// How long a cancelled long take is kept so Undo can bring it back.
+pub const UNDO_KEEP_MS: u64 = 6_000;
+
 /// A stop that never produces a transcript would leave the pill recording
 /// forever. After this long the turn gives up and says so.
 pub const FINAL_TIMEOUT_MS: u64 = 20_000;
@@ -76,6 +93,16 @@ pub struct DictationManager {
     /// A phrase whose transcription failed. The phrase log then has a hole,
     /// so the finished take is transcribed whole instead.
     chunk_failed: AtomicBool,
+    /// When the key went down on the turn that is live.
+    press_started: Mutex<Option<Instant>>,
+    /// The press that ended a hands-free turn has a release of its own, which
+    /// must not start a second stop.
+    ignore_release: AtomicBool,
+    /// The turn was hands-free at some point: it is a long dictation however
+    /// short the final stretch was.
+    was_hands_free: AtomicBool,
+    /// A cancelled long take: its whole recording, kept briefly for Undo.
+    stash: Mutex<Option<(u64, Vec<u8>)>>,
 }
 
 impl DictationManager {
@@ -102,6 +129,10 @@ impl DictationManager {
             chunks: Mutex::new(Vec::new()),
             chunks_in_flight: AtomicUsize::new(0),
             chunk_failed: AtomicBool::new(false),
+            press_started: Mutex::new(None),
+            ignore_release: AtomicBool::new(false),
+            was_hands_free: AtomicBool::new(false),
+            stash: Mutex::new(None),
         }
     }
 
@@ -131,6 +162,8 @@ impl DictationManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Vec::new();
         self.chunk_failed.store(false, Ordering::SeqCst);
+        self.was_hands_free.store(false, Ordering::SeqCst);
+        *self.stash.lock().unwrap_or_else(|e| e.into_inner()) = None;
         (self.sink)(UiEvent::Dictation(DictationEvent::Listening));
         let this = Arc::clone(self);
         std::thread::spawn(move || {
@@ -139,6 +172,10 @@ impl DictationManager {
             // asking for a decode of silence would burn an engine pass to show
             // nothing.
             if result.is_ok() {
+                // Which microphone is open, so the pill can say so.
+                (this.sink)(UiEvent::Dictation(DictationEvent::Microphone {
+                    name: crate::core::recorder::input_device_name(),
+                }));
                 this.spawn_partials(generation);
                 this.spawn_chunks(generation);
                 this.spawn_levels(generation);
@@ -542,13 +579,68 @@ impl DictationManager {
     }
 
     pub fn cancel(self: &Arc<Self>) {
-        self.next_generation();
+        // A long take is worth more than a keystroke: it is kept for a few
+        // seconds so a cancel that was a slip can be undone.
+        let was_listening = self.phase() == TurnPhase::Listening;
+        let long = self.was_hands_free.load(Ordering::SeqCst)
+            || self
+                .press_started
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map(|at| at.elapsed() >= Duration::from_secs(LONG_TAKE_SECS))
+                .unwrap_or(false);
+        let kept = if was_listening && long {
+            self.recorder.stop().ok()
+        } else {
+            None
+        };
+        let generation = self.next_generation();
         self.bump_epoch();
         self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
         self.set_release_pending(false);
         self.recorder.discard();
-        (self.sink)(UiEvent::Dictation(DictationEvent::Cancelled));
+        let undoable = kept.is_some();
+        if let Some(wav) = kept {
+            *self.stash.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, wav));
+            let this = Arc::clone(self);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(UNDO_KEEP_MS));
+                let mut slot = this.stash.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(slot.as_ref(), Some((kept_for, _)) if *kept_for == generation) {
+                    *slot = None;
+                }
+            });
+        }
+        (self.sink)(UiEvent::Dictation(DictationEvent::Cancelled { undoable }));
+    }
+
+    /// Bring a cancelled long take back: it is transcribed and goes the way a
+    /// finished one does.
+    pub fn undo_cancel(self: &Arc<Self>) -> bool {
+        let Some((_, wav)) = self.stash.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return false;
+        };
+        *self.phase.lock().unwrap() = TurnPhase::Listening;
+        self.mark_stop_requested();
+        (self.sink)(UiEvent::Dictation(DictationEvent::Restored));
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            let selected = crate::core::models::read_stt_model(&this.store);
+            let result = Bridge::connect(&this.data_root).and_then(|bridge| {
+                bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
+            });
+            match result {
+                Ok(text) => this.on_final(text, this.target(), false),
+                Err(error) => {
+                    *this.phase.lock().unwrap() = TurnPhase::Idle;
+                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
+                        message: error.message(),
+                    }));
+                }
+            }
+        });
+        true
     }
 
     pub fn hands_free(&self) -> bool {
@@ -557,6 +649,9 @@ impl DictationManager {
 
     fn set_hands_free(&self, on: bool) {
         let mut flag = self.hands_free.lock().unwrap();
+        if on {
+            self.was_hands_free.store(true, Ordering::SeqCst);
+        }
         if *flag != on {
             *flag = on;
             (self.sink)(UiEvent::Dictation(DictationEvent::HandsFree { on }));
@@ -662,6 +757,9 @@ impl DictationManager {
         }
         match press_gesture(self.phase(), self.hands_free()) {
             Gesture::StartHold => {
+                self.ignore_release.store(false, Ordering::SeqCst);
+                *self.press_started.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Instant::now());
                 self.set_hands_free(false);
                 self.start();
             }
@@ -670,7 +768,11 @@ impl DictationManager {
                 self.bump_epoch();
                 self.set_hands_free(true);
             }
-            Gesture::Stop | Gesture::Finish => self.stop_now(),
+            Gesture::Stop | Gesture::Finish => {
+                // This press ends the turn; the key's release is not a stop.
+                self.ignore_release.store(true, Ordering::SeqCst);
+                self.stop_now();
+            }
             _ => {}
         }
     }
@@ -678,7 +780,21 @@ impl DictationManager {
     /// Hotkey up. The stop is deferred by `DOUBLE_PRESS_MS` so a second press
     /// can keep the turn alive instead of losing the first words.
     pub fn release(self: &Arc<Self>) {
+        if self.ignore_release.swap(false, Ordering::SeqCst) {
+            return;
+        }
         if release_gesture(self.phase(), self.hands_free()) != Gesture::Stop {
+            return;
+        }
+        // A short hold is a tap. It might be the first half of the double tap
+        // that starts hands-free, so the verdict waits for a second press.
+        let held = self
+            .press_started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|at| at.elapsed());
+        if held.is_some_and(|held| held < Duration::from_millis(TAP_MAX_MS)) {
+            self.tap_release();
             return;
         }
         // The release is when the person stopped speaking, so it starts the
@@ -696,6 +812,30 @@ impl DictationManager {
             deadline.time_out(epoch);
         });
         std::thread::spawn(move || this.settle_release(epoch));
+    }
+
+    /// A release after a hold too short to dictate with.
+    ///
+    /// The microphone is paused and the turn waits for a second tap. If one
+    /// comes (`press` sees a listening turn with nothing recording) the turn
+    /// continues hands-free. If none does, there was nothing to hear: the take
+    /// is thrown away and the pill says how to hold the key.
+    fn tap_release(self: &Arc<Self>) {
+        self.set_release_pending(true);
+        self.recorder.pause();
+        let epoch = self.bump_epoch();
+        let this = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(DOUBLE_TAP_WINDOW_MS));
+            if this.epoch() != epoch || this.phase() != TurnPhase::Listening {
+                return;
+            }
+            this.next_generation();
+            this.set_release_pending(false);
+            this.recorder.discard();
+            *this.phase.lock().unwrap() = TurnPhase::Idle;
+            (this.sink)(UiEvent::Dictation(DictationEvent::TooShort));
+        });
     }
 
     /// Tray "Dictate" / a click on the mic: no key is held, so it starts
@@ -747,6 +887,16 @@ impl DictationManager {
         (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
             message: "The desktop never sent a transcript — try again.".to_string(),
         }));
+    }
+
+    /// How long the turn that is live (or just finished) has been going, in
+    /// whole seconds.
+    pub fn turn_seconds(&self) -> u64 {
+        self.press_started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|at| at.elapsed().as_secs())
+            .unwrap_or(0)
     }
 
     pub fn is_current(&self, generation: u64) -> bool {
@@ -857,12 +1007,15 @@ impl Worker {
                     elapsed_since(self.manager.since_stop_requested())
                 );
                 self.manager.mark_done(generation);
+                let long = self.manager.was_hands_free.load(Ordering::SeqCst)
+                    || self.manager.turn_seconds() >= LONG_TAKE_SECS;
                 (self.sink)(UiEvent::Dictation(DictationEvent::Ready {
                     raw,
                     polished: text,
                     app,
                     fallback,
                     chunked,
+                    long,
                 }));
             }
             InsertPlan::Skip => {
