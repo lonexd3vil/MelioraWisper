@@ -23,6 +23,14 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::core::session::EXTENSION_ID;
+
+/// The header that names this client on every request.
+///
+/// The desktop prices a request per client per namespace from it; a request
+/// without it is anonymous, held to the floor and unraisable in Settings.
+pub const EXTENSION_HEADER: &str = "X-Meliora-Extension";
+
 /// The file the desktop writes while entitled.
 pub const DISCOVERY_FILE: &str = "meliora-extensions.json";
 /// The contract's default port. A discovery file's `port` always wins.
@@ -497,7 +505,11 @@ impl Bridge {
             .request(method, self.url(path))
             .timeout(timeout)
             .bearer_auth(&self.info.token)
-            .header("Accept", "application/json");
+            .header("Accept", "application/json")
+            // Who is asking. The desktop prices a request per client per
+            // namespace from this header; without it the signal is anonymous
+            // and held to six a minute, which a burst of refusals would spend.
+            .header(EXTENSION_HEADER, EXTENSION_ID);
         if let Some(value) = body {
             request = request.json(value);
         }
