@@ -97,6 +97,10 @@ fn main() {
 
     // Both chords, registered and remembered in one place. Settings writes a
     // chord and asks for exactly this through HotkeysChanged.
+    // An older build kept an engine id beside the hotkey that nothing here
+    // could change and that overrode the engine chosen in Meliora. The desktop
+    // owns that choice now, so the leftover is cleared once.
+    let _ = core::models::write_stt_model(&store, "");
     let hotkeys = host::rebind(&store, sink.clone());
     let hotkey_label = hotkeys
         .first()
@@ -130,6 +134,9 @@ fn main() {
             menu,
             quit,
             settings_snapshot,
+            ext_config,
+            ext_options,
+            ext_set,
             save_hotkey,
             clear_histories,
             copy_clipboard,
@@ -535,6 +542,59 @@ fn settings_snapshot(wisper: tauri::State<'_, Arc<Wisper>>) -> settings::Snapsho
 /// are still one setting: whichever the window hands over, the other keeps its
 /// value, and both are registered again from the file so they can never both
 /// answer one keypress.
+/// What the desktop says this app is configured with, as last synced.
+#[tauri::command]
+fn ext_config() -> core::extconfig::ExtConfig {
+    core::extconfig::current()
+}
+
+/// The choices that apply to this app, read from the desktop. [`provider`]
+/// asks for one chat provider's models.
+#[tauri::command]
+async fn ext_options(
+    provider: Option<String>,
+    refresh: Option<bool>,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<serde_json::Value, String> {
+    let root = wisper.dictation.data_root().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        core::bridge::Bridge::connect(&root)
+            .and_then(|bridge| {
+                bridge.config_options(provider.as_deref().unwrap_or(""), refresh.unwrap_or(false))
+            })
+            .map_err(|error| error.message())
+    })
+    .await
+    .map_err(|_| "Wisper could not ask Meliora Desktop.".to_string())?
+}
+
+/// Change one preference. The desktop validates it and keeps the one copy;
+/// the answer is applied here at once so the window never shows a value the
+/// desktop refused.
+#[tauri::command]
+async fn ext_set(
+    patch: serde_json::Value,
+    handle: AppHandle,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<core::extconfig::ExtConfig, String> {
+    let root = wisper.dictation.data_root().to_path_buf();
+    let sink = wisper.sink.clone();
+    let answered = tauri::async_runtime::spawn_blocking(move || {
+        core::bridge::Bridge::connect(&root)
+            .and_then(|bridge| bridge.put_config(&patch))
+            .map_err(|error| error.message())
+    })
+    .await
+    .map_err(|_| "Wisper could not ask Meliora Desktop.".to_string())??;
+    if let Some(settings) = answered.get("settings") {
+        if core::extconfig::apply(settings) {
+            sink(UiEvent::Config);
+        }
+    }
+    let _ = handle;
+    Ok(core::extconfig::current())
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CapturedChord {
