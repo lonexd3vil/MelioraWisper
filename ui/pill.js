@@ -17,7 +17,12 @@ const noticeBox = document.querySelector(".notice");
 
 const REST = { width: 68, height: 20 };
 const HOVER = { width: 212, height: 34 };
-const LIVE = { width: 360, height: 84 };
+const LIVE = { width: 360, height: 75 };
+// The live card is its controls (59) plus the transcript: one line to three
+// lines tall, then the transcript scrolls instead of the card growing.
+const LIVE_BASE = 59;
+const LIVE_LINE = 16;
+const LIVE_MAX_LINES = 3;
 const NOTICE = { width: 244, height: 56 };
 const NOTICE_MS = 2600;
 
@@ -242,7 +247,13 @@ function wantedShape() {
 
 function shapeSize(shape) {
   if (shape === "hover") return HOVER;
-  if (shape === "live") return LIVE;
+  if (shape === "live") {
+    const lines = Math.max(
+      1,
+      Math.min(LIVE_MAX_LINES, Math.round((words.offsetHeight || LIVE_LINE) / LIVE_LINE)),
+    );
+    return { width: LIVE.width, height: LIVE_BASE + lines * LIVE_LINE };
+  }
   if (shape === "notice") {
     // The sentence wraps inside a fixed width (see .notice-text), so its
     // height is known before the card has finished growing to it.
@@ -464,12 +475,22 @@ invoke("ready")
   })
   .catch(() => render());
 
+let transcriptHeld = false;
+transcript.addEventListener("scroll", () => {
+  const slack = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop;
+  transcriptHeld = slack > 6;
+});
+
 /// What was heard so far, as it is heard. The box keeps the newest two lines
 /// (see .transcript), so this only has to hand over the whole sentence.
 function setWords(text) {
   const value = String(text ?? "").replace(/\s+/g, " ").trim();
   words.textContent = value;
   transcript.dataset.empty = value ? "off" : "on";
+  // Follow the newest words unless the reader has scrolled up to re-read.
+  if (!transcriptHeld) transcript.scrollTop = transcript.scrollHeight;
+  // The card is as tall as the words need, up to three lines.
+  if (state.shape === "live") render();
 }
 
 /// The chord's press is answered by the card, not by the desktop: the mic takes
