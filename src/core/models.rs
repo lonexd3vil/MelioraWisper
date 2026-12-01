@@ -218,6 +218,56 @@ pub fn write_format_transcripts(store: &Path, on: bool) -> Result<(), String> {
         .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
+/// Whether Processed Dictations is on: the whole dictation goes through the
+/// assistant in the chosen style. Default off.
+pub fn read_processed(store: &Path) -> bool {
+    read_key(store, "processedDictation")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+pub fn write_processed(store: &Path, on: bool) -> Result<(), String> {
+    write_key(store, "processedDictation", Value::Bool(on))
+}
+
+/// The chosen dictation style id; formal until the person picks another.
+pub fn read_style(store: &Path) -> String {
+    read_key(store, "dictationStyle")
+        .and_then(|value| value.as_str().map(str::to_string))
+        .filter(|id| crate::core::polish::DictationStyle::parse(id).is_some())
+        .unwrap_or_else(|| "formal".to_string())
+}
+
+pub fn write_style(store: &Path, id: &str) -> Result<(), String> {
+    if crate::core::polish::DictationStyle::parse(id).is_none() {
+        return Err(format!("no dictation style \"{id}\""));
+    }
+    write_key(store, "dictationStyle", Value::String(id.to_string()))
+}
+
+fn read_key(store: &Path, key: &str) -> Option<Value> {
+    let raw = std::fs::read_to_string(settings_path(store)).ok()?;
+    serde_json::from_str::<Value>(&raw).ok()?.get(key).cloned()
+}
+
+fn write_key(store: &Path, key: &str, new: Value) -> Result<(), String> {
+    let path = settings_path(store);
+    let mut value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    value
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?
+        .insert(key.into(), new);
+    std::fs::create_dir_all(store)
+        .map_err(|error| format!("could not create {}: {error}", store.display()))?;
+    let encoded = serde_json::to_vec_pretty(&value)
+        .map_err(|error| format!("could not encode settings: {error}"))?;
+    std::fs::write(&path, encoded)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
+}
+
 fn settings_path(store: &Path) -> std::path::PathBuf {
     store.join("settings.json")
 }
