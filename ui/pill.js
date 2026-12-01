@@ -14,6 +14,11 @@ const noticeText = document.getElementById("notice");
 const words = document.getElementById("words");
 const transcript = document.getElementById("transcript");
 const noticeBox = document.querySelector(".notice");
+const micPill = document.getElementById("micpill");
+const micName = document.getElementById("micname");
+const resultText = document.getElementById("result-text");
+const resultHint = document.getElementById("result-hint");
+const resultCopy = document.getElementById("result-copy");
 
 const REST = { width: 68, height: 20 };
 const HOVER = { width: 212, height: 34 };
@@ -25,6 +30,14 @@ const LIVE_LINE = 16;
 const LIVE_MAX_LINES = 3;
 const NOTICE = { width: 244, height: 56 };
 const NOTICE_MS = 2600;
+const TAP = { width: 380, height: 112 };
+const RESULT_WIDTH = 420;
+const UNDO = { width: 312, height: 64 };
+const MIC_PILL = 38; // the pill's height and its gap to the card
+const MIC_MS = 1300;
+const TAP_STAY = 5200;
+const RESULT_STAY = 9000;
+const UNDO_STAY = 5500;
 
 const state = {
   ready: false,
@@ -34,6 +47,8 @@ const state = {
   speech: false,
   shape: "rest",
   notice: null, // { text, bad, until }
+  overlay: null, // { kind: "tap" | "result" | "undo", text, hint }
+  mic: false,
   scale: 1,
   fallback: false,
   chunked: false,
@@ -59,6 +74,8 @@ function column(level = 0, tone = 0.35) {
 }
 
 const tape = {
+  target: 0,
+  env: 0,
   columns: Array.from({ length: COLUMNS }, () => column()),
   slice: 0,
   live: 0,
@@ -72,9 +89,33 @@ function resetTape() {
   tape.columns = Array.from({ length: COLUMNS }, () => column());
   tape.slice = 0;
   tape.live = 0;
+  tape.target = 0;
+  tape.env = 0;
   tape.liveTone = 0.35;
   tape.heardAt = performance.now();
   tape.collapse = 0;
+}
+
+// Loudness as the ear hears it. The meter hands over an amplitude above this
+// Mac's noise floor; the pill maps it through decibels (a voice spans about
+// 40 dB, which a linear bar crushes into the bottom third) onto 0..1, and an
+// envelope follower with a fast attack and a slower release turns that into
+// the height of the bar being drawn: a syllable punches up at once and falls
+// away the way sound does, instead of jittering with every meter frame.
+const DB_FLOOR = -50;
+const ATTACK_MS = 28;
+const RELEASE_MS = 150;
+
+function perceived(rms) {
+  const amplitude = Math.max(rms, 0.0012);
+  const decibels = 20 * Math.log10(amplitude);
+  const unit = Math.min(1, Math.max(0, (decibels - DB_FLOOR) / -DB_FLOOR));
+  return Math.pow(unit, 1.15);
+}
+
+function follow(env, target, dtMs) {
+  const tau = target > env ? ATTACK_MS : RELEASE_MS;
+  return env + (target - env) * (1 - Math.exp(-dtMs / tau));
 }
 
 /// The newest reading lands at the right edge; the oldest falls off the left.
@@ -221,6 +262,8 @@ function animate(now) {
 
   if (state.phase === "listening") {
     const delta = Math.min(0.1, (now - (tape.lastFrame || now)) / 1000);
+    tape.env = follow(tape.env, tape.target, delta * 1000);
+    tape.live = tape.env;
     tape.slice += delta;
     while (tape.slice >= SLICE_SECONDS) {
       tape.slice -= SLICE_SECONDS;
@@ -240,8 +283,9 @@ function animate(now) {
 // ---------- shapes ---------------------------------------------------------
 
 function wantedShape() {
-  if (state.notice) return "notice";
   if (state.phase === "listening" || state.phase === "polishing") return "live";
+  if (state.overlay) return state.overlay.kind;
+  if (state.notice) return "notice";
   return state.hover ? "hover" : "rest";
 }
 
@@ -253,6 +297,15 @@ function shapeSize(shape) {
       Math.min(LIVE_MAX_LINES, Math.round((words.offsetHeight || LIVE_LINE) / LIVE_LINE)),
     );
     return { width: LIVE.width, height: LIVE_BASE + lines * LIVE_LINE };
+  }
+  if (shape === "tap") return TAP;
+  if (shape === "undo") return UNDO;
+  if (shape === "result") {
+    // The words wrap inside a fixed width (see .result), so their height is
+    // known before the card has finished growing: up to four lines, then the
+    // text scrolls.
+    const lines = Math.min(resultText.offsetHeight || 21, 4 * 21);
+    return { width: RESULT_WIDTH, height: 124 + Math.max(21, lines) };
   }
   if (shape === "notice") {
     // The sentence wraps inside a fixed width (see .notice-text), so its
@@ -273,8 +326,14 @@ let shrinkTimer = 0;
 /// size in between and make the pill stutter. Growing resizes the window at
 /// once and the card animates inside it; shrinking waits for the tween to land
 /// so the window never cuts the card short.
-function applyWindow(target, growing) {
+function applyWindow(card, growing) {
   window.clearTimeout(shrinkTimer);
+  // The window is the stage: the card, plus the microphone pill above it while
+  // that is showing.
+  const target = {
+    width: Math.max(card.width, state.mic ? 190 : 0),
+    height: card.height + (state.mic ? MIC_PILL : 0),
+  };
   const apply = () => {
     if (applied.width === target.width && applied.height === target.height) return;
     applied = { width: target.width, height: target.height };
@@ -297,8 +356,13 @@ function render() {
   }
 
   const target = shapeSize(shape);
-  const growing = target.width >= applied.width && target.height >= applied.height;
+  const stage = {
+    width: Math.max(target.width, state.mic ? 190 : 0),
+    height: target.height + (state.mic ? MIC_PILL : 0),
+  };
+  const growing = stage.width >= applied.width && stage.height >= applied.height;
   applyWindow(target, growing);
+  micPill.classList.toggle("is-on", state.mic);
 
   card.style.setProperty("--w", `${target.width}px`);
   card.style.setProperty("--h", `${target.height}px`);
@@ -310,6 +374,58 @@ function render() {
   card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
 
   if (shape === "live") ensureAnimation();
+}
+
+function restartRings() {
+  for (const run of document.querySelectorAll(".ring-run, .undo-run")) {
+    run.style.animation = "none";
+    void run.getBoundingClientRect();
+    run.style.animation = "";
+  }
+}
+
+/// A card that stays a while and counts itself down: the ring (or bar) empties
+/// over `stay`, holds still under the pointer, and the card goes when it ends.
+function showOverlay(kind, data, stay) {
+  hideNotice();
+  state.overlay = { kind, ...data };
+  card.style.setProperty("--stay", `${stay}ms`);
+  if (kind === "result") {
+    resultText.textContent = data.text || "";
+    resultHint.textContent = data.hint || "";
+    resultCopy.textContent = "Copy";
+    resultCopy.classList.remove("is-done");
+    document.getElementById("result-scroll").scrollTop = 0;
+  }
+  restartRings();
+  render();
+}
+
+function clearOverlay() {
+  if (!state.overlay) return;
+  state.overlay = null;
+  render();
+}
+
+card.addEventListener("animationend", (event) => {
+  if (event.animationName === "ring-run" || event.animationName === "undo-run") {
+    clearOverlay();
+  }
+});
+
+/// Which microphone is open: a pill that rises out of the card, stays a moment
+/// and settles back.
+let micTimer = 0;
+function showMic(name) {
+  if (state.phase !== "listening") return;
+  micName.textContent = name ? `Using ${name}` : "Listening";
+  state.mic = true;
+  render();
+  window.clearTimeout(micTimer);
+  micTimer = window.setTimeout(() => {
+    state.mic = false;
+    render();
+  }, MIC_MS + 360);
 }
 
 function showNotice(text, bad) {
@@ -351,11 +467,19 @@ function onEvent(event) {
         tape.heardAt = performance.now();
         // The live edge is eased toward the meter every frame, so a 60 Hz
         // sample does not flicker a three-point bar.
-        const loudness = Math.min(1, Math.max(0, event.rms));
-        tape.live += (loudness - tape.live) * 0.5;
+        tape.target = perceived(Math.min(1, Math.max(0, event.rms)));
+        // Colour follows where the energy sits in the spectrum: low voices
+        // read deep, bright consonants read pale.
         const bands = event.bands || [];
-        const brightest = bands.reduce((best, value) => Math.max(best, value), 0);
-        tape.liveTone += (Math.min(1, brightest) - tape.liveTone) * 0.25;
+        const total = bands.reduce((sum, value) => sum + value, 0);
+        if (total > 0.001) {
+          const centroid =
+            bands.reduce((sum, value, index) => sum + value * index, 0) /
+            (total * Math.max(1, bands.length - 1));
+          tape.liveTone += (Math.min(1, centroid * 1.4) - tape.liveTone) * 0.2;
+        }
+      } else {
+        tape.target = 0;
       }
       card.dataset.speech = state.speech ? "on" : "off";
       return;
@@ -376,7 +500,33 @@ function onEvent(event) {
 
 function onDictation(event) {
   switch (event.event) {
+    case "microphone": {
+      showMic(event.name);
+      return;
+    }
+    case "tooShort": {
+      state.phase = "idle";
+      state.handsFree = false;
+      showOverlay("tap", {}, TAP_STAY);
+      return;
+    }
+    case "noTextbox": {
+      state.phase = "idle";
+      showOverlay(
+        "result",
+        { text: event.text, hint: "Select a textbox first, then dictate" },
+        RESULT_STAY,
+      );
+      return;
+    }
+    case "restored": {
+      state.overlay = null;
+      render();
+      return;
+    }
     case "listening": {
+      state.overlay = null;
+      state.mic = false;
       state.phase = "listening";
       state.fallback = false;
       state.chunked = false;
@@ -406,6 +556,10 @@ function onDictation(event) {
     case "pasted": {
       state.phase = "idle";
       state.handsFree = false;
+      if (event.card) {
+        showOverlay("result", { text: event.text, hint: "Pasted and copied" }, RESULT_STAY);
+        return;
+      }
       showNotice(
         state.chunked
           ? "Dictation processed"
@@ -423,7 +577,11 @@ function onDictation(event) {
     case "cancelled": {
       state.phase = "idle";
       state.handsFree = false;
-      showNotice("Discarded", false);
+      if (event.undoable) {
+        showOverlay("undo", {}, UNDO_STAY);
+      } else {
+        showNotice("Discarded", false);
+      }
       return;
     }
     case "failed": {
@@ -453,6 +611,7 @@ listen("wisper://event", (e) => onEvent(e.payload));
 let hoverLeave = 0;
 listen("wisper://hover", (e) => {
   window.clearTimeout(hoverLeave);
+  if (!e.payload && pointerInside) return;
   if (e.payload) {
     state.hover = true;
     render();
@@ -499,6 +658,7 @@ function setWords(text) {
 function optimisticListen() {
   if (state.phase !== "idle") return;
   state.phase = "listening";
+  state.overlay = null;
   resetTape();
   setWords("");
   hideNotice();
@@ -511,6 +671,10 @@ for (const button of document.querySelectorAll("[data-verb]")) {
   button.addEventListener("click", (event) => {
     event.preventDefault();
     const verb = button.dataset.verb;
+    if (verb === "close") {
+      clearOverlay();
+      return;
+    }
     if (verb === "dictate") optimisticListen();
     invoke("gesture", { verb }).catch(() => {});
   });
@@ -528,6 +692,41 @@ window.addEventListener("keydown", (event) => {
   } else if (event.metaKey && event.key.toLowerCase() === "q") {
     invoke("quit").catch(() => {});
   }
+});
+
+resultCopy.addEventListener("click", () => {
+  const text = state.overlay && state.overlay.text;
+  if (!text) return;
+  invoke("copy_result", { text })
+    .then(() => {
+      resultCopy.textContent = "Copied";
+      resultCopy.classList.add("is-done");
+    })
+    .catch(() => {});
+});
+
+document.getElementById("undo-button").addEventListener("click", () => {
+  invoke("undo_cancel")
+    .then(() => clearOverlay())
+    .catch(() => {});
+});
+
+// The pointer is also read from the page itself. The native poll answers for a
+// pointer that has not entered the window yet; once it has, the page knows
+// better than a poll that runs while the window is resizing under it, and it
+// keeps the pill open while the pointer is on any part of it, focused or not.
+let pointerInside = false;
+document.addEventListener("mousemove", () => {
+  if (pointerInside && state.hover) return;
+  pointerInside = true;
+  window.clearTimeout(hoverLeave);
+  if (!state.hover) {
+    state.hover = true;
+    render();
+  }
+});
+document.documentElement.addEventListener("mouseleave", () => {
+  pointerInside = false;
 });
 
 render();
