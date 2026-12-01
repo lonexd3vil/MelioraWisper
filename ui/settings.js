@@ -292,27 +292,7 @@ function renderAi() {
   $("ai-chat").hidden = !uses.has("chat");
   if (!ext || !ext.synced) return;
 
-  if (uses.has("transcription")) {
-    const select = $("engine");
-    const engines = (options && options.transcription && options.transcription.engines) || [];
-    const rows = engines.length ? engines : [{ id: "", label: "Meliora default", available: true }];
-    select.replaceChildren(
-      ...rows.map((row) =>
-        option(
-          row.id,
-          row.id === "" && ext.defaultEngine ? `Meliora default (${ext.defaultEngine})` : row.label,
-          row.available === false,
-        ),
-      ),
-    );
-    if (!rows.some((row) => row.id === ext.transcriptionEngine)) {
-      select.append(option(ext.transcriptionEngine, ext.transcriptionEngine));
-    }
-    select.value = ext.transcriptionEngine;
-    const chosen = rows.find((row) => row.id === ext.transcriptionEngine);
-    $("engine-detail").textContent =
-      chosen && chosen.detail ? chosen.detail : "What turns your voice into words.";
-  }
+  if (uses.has("transcription")) renderEngines();
 
   if (uses.has("chat")) {
     const providers = (options && options.chat && options.chat.providers) || [
@@ -324,6 +304,114 @@ function renderAi() {
     select.value = providers.some((p) => p.id === current) ? current : providers[0].id;
     renderModels(select.value);
   }
+}
+
+/// The engine rows, the size ladder of the chosen one, and what each engine's
+/// weights are doing on this Mac. A Whisper size is its own engine id
+/// (`whisper-cpp-small`), so the picker shows the engine and the size apart
+/// and stores whichever id the pair makes.
+function renderEngines() {
+  const engines = (options && options.transcription && options.transcription.engines) || [];
+  const rows = engines.length ? engines : [{ id: "", label: "Meliora default", available: true }];
+  const stored = ext.transcriptionEngine || "";
+  const parent =
+    rows.find((row) => row.id === stored) ||
+    rows.find((row) => (row.variants || []).some((v) => v.id === stored)) ||
+    null;
+
+  const select = $("engine");
+  select.replaceChildren(
+    ...rows.map((row) => {
+      let label = row.label;
+      if (row.id === "" && ext.defaultEngine) label = `Meliora default (${ext.defaultEngine})`;
+      // Never silently grey a choice out: say why it cannot run right now.
+      if (row.available === false) label += " — unavailable";
+      return option(row.id, label);
+    }),
+  );
+  if (!parent && stored) select.append(option(stored, stored));
+  select.value = parent ? parent.id : stored;
+
+  const chosen = parent || rows[0];
+  $("engine-detail").textContent = describeEngine(chosen) || "What turns your voice into words.";
+
+  const variants = (chosen && chosen.variants) || [];
+  $("variant-row").hidden = variants.length === 0;
+  if (variants.length) {
+    const size = $("variant");
+    size.replaceChildren(
+      option(chosen.id, "Meliora’s choice"),
+      ...variants.map((v) => option(v.id, `${v.label} · ${statusWord(v)}`)),
+    );
+    size.value = variants.some((v) => v.id === stored) ? stored : chosen.id;
+    const picked = variants.find((v) => v.id === size.value);
+    $("variant-detail").textContent = picked
+      ? `${picked.detail}`
+      : "Uses the size chosen in Meliora.";
+  }
+
+  $("engine-list").replaceChildren(...rows.filter((row) => row.id !== "").map(engineRow));
+}
+
+function statusWord(row) {
+  if (row.available === false) return "unavailable";
+  if (row.loaded) return "loaded";
+  if (row.downloaded === true) return "downloaded";
+  if (row.downloaded === false) return "not downloaded";
+  return "ready";
+}
+
+function describeEngine(row) {
+  if (!row) return "";
+  const bits = [];
+  if (row.detail) bits.push(row.detail);
+  if (row.streaming) bits.push("streams words as you speak");
+  return bits.join(" · ");
+}
+
+function chip(text, tone) {
+  const element = document.createElement("span");
+  element.className = `chip ${tone}`;
+  element.textContent = text;
+  return element;
+}
+
+function engineRow(row) {
+  const wrap = document.createElement("div");
+  wrap.className = "row static engine-row";
+  const text = document.createElement("span");
+  text.className = "row-text";
+  const title = document.createElement("span");
+  title.className = "row-title";
+  title.textContent = row.label;
+  const detail = document.createElement("span");
+  detail.className = "row-detail";
+  detail.textContent = describeEngine(row);
+  text.append(title, detail);
+  const chips = document.createElement("span");
+  chips.className = "chips";
+  if (row.available === false) chips.append(chip("Unavailable", "warn"));
+  else {
+    if (row.loaded) chips.append(chip("Loaded", "good"));
+    if (row.downloaded === true) chips.append(chip("Downloaded", "good"));
+    else if (row.downloaded === false) chips.append(chip("Not downloaded", "muted"));
+    else if (!row.loaded) chips.append(chip("Ready", "good"));
+    if (row.streaming) chips.append(chip("Streaming", "info"));
+  }
+  wrap.append(text, chips);
+  const sizes = row.variants || [];
+  if (sizes.length) {
+    const list = document.createElement("span");
+    list.className = "variant-list";
+    for (const v of sizes) {
+      const item = document.createElement("span");
+      item.className = "variant";
+      item.append(v.label, " ", chip(statusWord(v), v.loaded || v.downloaded ? "good" : "muted"));
+      list.append(item);
+    }
+    text.append(list);
+  }
+  return wrap;
 }
 
 function renderModels(provider) {
@@ -402,6 +490,9 @@ function setExt(patch) {
     });
 }
 
+$("variant").addEventListener("change", (event) =>
+  setExt({ transcriptionEngine: event.target.value }),
+);
 $("engine").addEventListener("change", (event) =>
   setExt({ transcriptionEngine: event.target.value }),
 );
