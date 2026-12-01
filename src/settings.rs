@@ -63,6 +63,19 @@ pub struct Snapshot {
     pub fn_key: bool,
     /// The system lets this app see the fn key.
     pub fn_trusted: bool,
+    /// Processed Dictations: the assistant rewrites every dictation.
+    pub processed: bool,
+    /// The chosen style id.
+    pub style: String,
+    pub styles: Vec<StyleRow>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleRow {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
 }
 
 /// Build the snapshot from what is on disk right now.
@@ -102,6 +115,16 @@ pub fn snapshot(
         version: version.to_string(),
         fn_key: false,
         fn_trusted: false,
+        processed: crate::core::models::read_processed(store),
+        style: crate::core::models::read_style(store),
+        styles: crate::core::polish::DictationStyle::ALL
+            .into_iter()
+            .map(|style| StyleRow {
+                id: style.id().to_string(),
+                label: style.label().to_string(),
+                detail: style.detail().to_string(),
+            })
+            .collect(),
     }
 }
 
