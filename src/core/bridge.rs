@@ -592,6 +592,37 @@ impl Bridge {
         health_at(self.info.port, STATUS_TIMEOUT)
     }
 
+    /// `GET /v1/extension/options`: the choices that apply to this app — chat
+    /// providers (and one provider's models when [`provider`] is given),
+    /// speech engines. Only the kinds this app uses are in the answer.
+    pub fn config_options(&self, provider: &str, refresh: bool) -> Result<Value, BridgeError> {
+        let mut path = String::from("/v1/extension/options");
+        let mut query = Vec::new();
+        if !provider.trim().is_empty() {
+            query.push(format!("provider={}", encode_query(provider.trim())));
+        }
+        if refresh {
+            query.push("refresh=1".to_string());
+        }
+        if !query.is_empty() {
+            path.push('?');
+            path.push_str(&query.join("&"));
+        }
+        // An agent has to be started to list its models; allow for that.
+        self.request(reqwest::Method::GET, &path, None, Duration::from_secs(60))
+    }
+
+    /// `PUT /v1/extension/settings`: change one of this app's own
+    /// preferences. The answer carries the settings now in force.
+    pub fn put_config(&self, patch: &Value) -> Result<Value, BridgeError> {
+        self.request(
+            reqwest::Method::PUT,
+            "/v1/extension/settings",
+            Some(patch),
+            STATUS_TIMEOUT,
+        )
+    }
+
     /// `POST /v1/extensions/transcribe` with a finished 16 kHz mono WAV.
     pub fn transcribe(&self, wav: &[u8], model: Option<&str>) -> Result<String, BridgeError> {
         let mut body = json!({ "audio_base64": STANDARD.encode(wav) });
