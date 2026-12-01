@@ -122,8 +122,21 @@ pub fn state_sentence(state: &str, progress: f64, detail: &str) -> String {
     }
 }
 
-/// The stored engine id, or empty for "use Meliora's selected engine".
-pub fn read_stt_model(store: &Path) -> String {
+/// The engine this app's requests name, or empty for "use Meliora's selected
+/// engine".
+///
+/// It is whatever the desktop says this extension is configured with, held in
+/// memory (see [`crate::core::extconfig`]). The file beside the hotkey is no
+/// longer asked: it kept a `sttModel` nothing in this app could change, and it
+/// overrode the engine chosen in Meliora.
+pub fn read_stt_model(_store: &Path) -> String {
+    crate::core::extconfig::transcription_engine()
+}
+
+/// The engine id an older build stored in `settings.json`. Kept only to read
+/// it back for a test of the migration; nothing consults it.
+#[cfg(test)]
+pub fn read_legacy_stt_model(store: &Path) -> String {
     let raw = std::fs::read_to_string(settings_path(store)).ok();
     let Some(raw) = raw else {
         return String::new();
@@ -139,8 +152,8 @@ pub fn read_stt_model(store: &Path) -> String {
         .to_string()
 }
 
-/// Writes the chosen engine id. An empty id removes the override and lets the
-/// desktop use its own selected engine.
+/// Writes an engine id into the file beside the hotkey. An empty id removes
+/// it; startup does that once to clear what an older build left behind.
 pub fn write_stt_model(store: &Path, id: &str) -> Result<(), String> {
     let path = settings_path(store);
     let mut value = std::fs::read_to_string(&path)
@@ -280,13 +293,15 @@ mod tests {
         )
         .unwrap();
         write_stt_model(&dir, "parakeet-ultra").unwrap();
-        assert_eq!(read_stt_model(&dir), "parakeet-ultra");
+        assert_eq!(read_legacy_stt_model(&dir), "parakeet-ultra");
+        // The file is no longer the engine: the desktop's choice is.
+        assert_eq!(read_stt_model(&dir), "");
         let raw = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         let value: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(value["hotkey"], "ctrl+space");
         assert_eq!(value["other"], true);
         write_stt_model(&dir, "").unwrap();
-        assert_eq!(read_stt_model(&dir), "");
+        assert_eq!(read_legacy_stt_model(&dir), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

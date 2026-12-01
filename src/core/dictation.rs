@@ -79,6 +79,11 @@ pub struct DictationManager {
 }
 
 impl DictationManager {
+    /// Where the desktop's discovery file is looked for.
+    pub fn data_root(&self) -> &std::path::Path {
+        &self.data_root
+    }
+
     pub fn new(data_root: PathBuf, store: PathBuf, sink: EventSink) -> Self {
         Self {
             data_root,
