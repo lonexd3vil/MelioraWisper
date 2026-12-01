@@ -140,6 +140,24 @@
             <div class="rows" id="engine-list"></div>
           </div>
 
+          <h2 class="section">Processed dictations</h2>
+          <div class="rows">
+            <label class="row field">
+              <span class="row-text">
+                <span class="row-title">Process every dictation</span>
+                <span class="row-detail">Off: your words are cleaned up lightly. On: Meliora Assistant rewrites the whole dictation, using the model chosen below, in the style you pick.</span>
+              </span>
+              <input type="checkbox" id="processed" class="switch" aria-label="Processed dictations">
+            </label>
+            <label class="row field" id="style-row" hidden>
+              <span class="row-text">
+                <span class="row-title">Style</span>
+                <span class="row-detail" id="style-detail"></span>
+              </span>
+              <select id="style" class="select" aria-label="Dictation style"></select>
+            </label>
+          </div>
+
           <div id="ai-chat" hidden>
             <h2 class="section">Polish</h2>
             <div class="rows">
