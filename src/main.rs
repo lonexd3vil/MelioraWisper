@@ -17,6 +17,8 @@
 // checked strictly.
 #[allow(dead_code)]
 mod core;
+#[cfg(target_os = "macos")]
+mod fnkey;
 mod host;
 mod settings;
 mod tray;
@@ -62,6 +64,7 @@ struct Turn {
     pasted: bool,
     fallback: bool,
     chunked: bool,
+    long: bool,
 }
 
 struct Wisper {
@@ -101,8 +104,12 @@ fn main() {
     // could change and that overrode the engine chosen in Meliora. The desktop
     // owns that choice now, so the leftover is cleared once.
     let _ = core::models::write_stt_model(&store, "");
-    let hotkeys = host::rebind(&store, sink.clone());
-    let hotkey_label = hotkeys
+    // On a Mac the dictation key is fn, held to speak. It is not a setting: no
+    // chord is registered and none can be chosen. Elsewhere the chords stand.
+    #[cfg(target_os = "macos")]
+    let hotkey_label = "fn".to_string();
+    #[cfg(not(target_os = "macos"))]
+    let hotkey_label = host::rebind(&store, sink.clone())
         .first()
         .map(|state| state.label.clone())
         .unwrap_or_default();
@@ -138,6 +145,9 @@ fn main() {
             ext_options,
             ext_set,
             save_hotkey,
+            undo_cancel,
+            copy_result,
+            open_accessibility,
             clear_histories,
             copy_clipboard,
             close_settings,
@@ -146,6 +156,15 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             install_tray(&handle, &wisper, &hotkey_label);
+            // The fn key is read from the modifier flags, which the system only
+            // reports to an app it trusts; ask once, then listen either way.
+            #[cfg(target_os = "macos")]
+            {
+                if !fnkey::trusted() {
+                    fnkey::request_trust();
+                }
+                fnkey::install(wisper.sink.clone());
+            }
             open_pill(&handle, &wisper);
             open_menu(&handle);
             open_settings(&handle);
@@ -455,8 +474,8 @@ fn ready(window: WebviewWindow, wisper: tauri::State<'_, Arc<Wisper>>) -> serde_
 /// The page measured its card and asks the window to be exactly that.
 #[tauri::command]
 fn card(window: WebviewWindow, width: f64, height: f64, wisper: tauri::State<'_, Arc<Wisper>>) {
-    let width = width.clamp(40., 420.);
-    let height = height.clamp(18., 120.);
+    let width = width.clamp(40., 480.);
+    let height = height.clamp(18., 300.);
     if let Ok(mut size) = wisper.card_size.lock() {
         *size = (width, height);
     }
@@ -512,6 +531,29 @@ fn menu(item: String, handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) 
     }
 }
 
+/// Bring a cancelled long take back.
+#[tauri::command]
+fn undo_cancel(wisper: tauri::State<'_, Arc<Wisper>>) -> bool {
+    wisper.dictation.undo_cancel()
+}
+
+/// Copy words shown on the result card. Copy only: nothing is pasted.
+#[tauri::command]
+fn copy_result(text: String) -> Result<(), String> {
+    host::copy_text(&text)
+}
+
+/// Open the system's Accessibility pane, where the fn key is allowed.
+#[tauri::command]
+fn open_accessibility() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+    }
+}
+
 #[tauri::command]
 fn quit(handle: AppHandle) {
     handle.exit(0);
@@ -527,12 +569,27 @@ fn snapshot_of(wisper: &Wisper) -> settings::Snapshot {
         .lock()
         .map(|value| value.clone())
         .unwrap_or_default();
-    settings::snapshot(
+    let mut snapshot = settings::snapshot(
         &wisper.store,
         host::states(),
         status,
         env!("CARGO_PKG_VERSION"),
-    )
+    );
+    apply_fn(&mut snapshot);
+    snapshot
+}
+
+/// Whether the dictation key is fn, and whether the system lets this app see it.
+fn apply_fn(snapshot: &mut settings::Snapshot) {
+    #[cfg(target_os = "macos")]
+    {
+        snapshot.fn_key = true;
+        snapshot.fn_trusted = fnkey::trusted();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = snapshot;
+    }
 }
 
 /// The two tabs' whole content, read from disk at the moment it is asked for.
@@ -552,7 +609,9 @@ async fn settings_snapshot(
     let store = wisper.store.clone();
     let hotkeys = host::states();
     tauri::async_runtime::spawn_blocking(move || {
-        settings::snapshot(&store, hotkeys, status, env!("CARGO_PKG_VERSION"))
+        let mut snapshot = settings::snapshot(&store, hotkeys, status, env!("CARGO_PKG_VERSION"));
+        apply_fn(&mut snapshot);
+        snapshot
     })
     .await
     .map_err(|error| error.to_string())
@@ -635,7 +694,14 @@ fn save_hotkey(
     handle: AppHandle,
     wisper: tauri::State<'_, Arc<Wisper>>,
 ) -> Result<settings::Snapshot, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (&chord, &handle, &wisper);
+        return Err("On a Mac the dictation key is fn — hold it to speak.".to_string());
+    }
+    #[allow(unreachable_code)]
     let state = wisper.inner().clone();
+    #[allow(unreachable_code)]
     let index = chord.index;
     let spec = core::hotkey::spec_for(&chord.key, chord.ctrl, chord.cmd, chord.alt, chord.shift)
         .ok_or_else(|| {
@@ -745,18 +811,27 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             turn.polished.clone(),
             turn.interim.clone(),
             turn.app.clone(),
-            turn.pasted,
+            turn.long,
         )
     };
-    let (text, interim, app, _) = staged;
+    let (text, interim, app, long) = staged;
     let store = wisper.store.clone();
     let sink = wisper.sink.clone();
     let dictation = wisper.dictation.clone();
     std::thread::spawn(move || {
         let delivered = host::bring_forward(&app, 700);
         std::thread::sleep(Duration::from_millis(90));
+        // Words go to the field that has focus in the app the turn started in.
+        // If that app has focus on something that takes no text, they are only
+        // copied, and the card says so instead of typing into nothing.
+        let takes_text = if delivered {
+            host::focused_takes_text()
+        } else {
+            None
+        };
+        let paste = delivered && takes_text != Some(false);
         let inserted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            host::insert_text(&text, delivered)
+            host::insert_text(&text, paste)
         }));
         let displaced = match inserted {
             Ok(Ok(displaced)) => displaced,
@@ -775,8 +850,13 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
         history.push(history_text(&interim, &text), app);
         ClipboardHistory::record(&store, displaced, &text);
         let _ = dictation.since_stop_requested();
-        if delivered {
-            sink(UiEvent::Dictation(DictationEvent::Pasted { text }));
+        if delivered && !paste {
+            sink(UiEvent::Dictation(DictationEvent::NoTextbox { text }));
+        } else if delivered {
+            sink(UiEvent::Dictation(DictationEvent::Pasted {
+                text,
+                card: long,
+            }));
         } else {
             sink(UiEvent::Dictation(DictationEvent::Failed {
                 message: "Copied — the app did not come forward. Press ⌘V to paste.".to_string(),
@@ -836,6 +916,7 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
             app,
             fallback,
             chunked,
+            long,
         }) => {
             if let Ok(mut turn) = wisper.turn.lock() {
                 turn.interim = raw.clone();
@@ -844,16 +925,17 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
                 turn.pasted = false;
                 turn.fallback = *fallback;
                 turn.chunked = *chunked;
+                turn.long = *long;
             }
             paste_current(handle, wisper);
         }
-        UiEvent::Dictation(DictationEvent::Pasted { text }) => {
+        UiEvent::Dictation(DictationEvent::Pasted { text, .. }) => {
             if let Ok(mut turn) = wisper.turn.lock() {
                 turn.polished = text.clone();
                 turn.app.clear();
             }
         }
-        UiEvent::Dictation(DictationEvent::Cancelled) => {
+        UiEvent::Dictation(DictationEvent::Cancelled { .. }) => {
             if let Ok(mut turn) = wisper.turn.lock() {
                 turn.polished.clear();
             }
