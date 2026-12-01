@@ -41,6 +41,7 @@ function render(next) {
 
   // On a Mac the key is fn and is not a setting: the chord rows give way to
   // what fn does, and to whether the system lets this app hear it.
+  renderProcessed(next);
   $("fn-block").hidden = !next.fnKey;
   $("chord-block").hidden = Boolean(next.fnKey);
   $("fn-trust").hidden = !next.fnKey || next.fnTrusted;
@@ -128,6 +129,31 @@ function refresh() {
       .catch(() => {});
   }, wait);
 }
+
+function renderProcessed(next) {
+  const box = $("processed");
+  if (document.activeElement !== box) box.checked = Boolean(next.processed);
+  $("style-row").hidden = !next.processed;
+  const select = $("style");
+  if (select.options.length !== next.styles.length) {
+    select.replaceChildren(...next.styles.map((s) => option(s.id, s.label)));
+  }
+  if (document.activeElement !== select) select.value = next.style;
+  const current = next.styles.find((s) => s.id === next.style);
+  $("style-detail").textContent = current ? current.detail : "";
+}
+
+$("processed").addEventListener("change", (event) => {
+  invoke("set_processed", { on: event.target.checked })
+    .then(refresh)
+    .catch(() => {});
+});
+
+$("style").addEventListener("change", (event) => {
+  invoke("set_style", { style: event.target.value })
+    .then(refresh)
+    .catch(() => {});
+});
 
 // ---- tabs -----------------------------------------------------------------
 
