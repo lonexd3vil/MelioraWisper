@@ -580,9 +580,6 @@
   animation: ring-run var(--stay, 6s) linear forwards;
 }
 
-.card:hover .ring-run {
-  animation-play-state: paused;
-}
 
 @keyframes ring-run {
   from {
@@ -735,9 +732,6 @@
   animation: undo-run var(--stay, 5.5s) linear forwards;
 }
 
-.card[data-shape="undo"]:hover .undo-run {
-  animation-play-state: paused;
-}
 
 @keyframes undo-run {
   from {
