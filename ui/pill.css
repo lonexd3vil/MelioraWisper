@@ -16,6 +16,61 @@
   justify-content: center;
 }
 
+/* The card and, above it while dictation starts, the microphone pill. The
+ * window is the stage, so it grows upward from the dock when the pill shows. */
+.stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.micpill {
+  flex: none;
+  height: 0;
+  margin-bottom: -8px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--card-top), var(--card-bottom));
+  box-shadow: inset 0 0 0 1px var(--rim), 0 8px 20px rgba(0, 0, 0, 0.36);
+  color: var(--ink-2);
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(14px) scale(0.92);
+  filter: blur(6px);
+  transition:
+    height 320ms var(--ease-soft),
+    margin 320ms var(--ease-soft),
+    opacity 240ms ease,
+    transform 380ms var(--ease-soft),
+    filter 300ms ease;
+}
+
+.micpill.is-on {
+  height: 30px;
+  margin-bottom: 0;
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+.micpill svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  fill: none;
+  stroke: var(--mint);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 :root {
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
@@ -41,6 +96,15 @@
 
 .card[data-shape="notice"] {
   border-radius: 18px;
+}
+
+.card[data-shape="tap"],
+.card[data-shape="result"] {
+  border-radius: 26px;
+}
+
+.card[data-shape="undo"] {
+  border-radius: 26px;
 }
 
 /* The glass: a faint top light that gives the capsule a surface instead of a
@@ -74,7 +138,10 @@
 
 .options,
 .live,
-.notice {
+.notice,
+.tapcard,
+.result,
+.undo {
   position: absolute;
   inset: 0;
   display: flex;
@@ -91,7 +158,10 @@
 .card[data-shape="rest"] .options,
 .card[data-shape="hover"] .options,
 .card[data-shape="live"] .live,
-.card[data-shape="notice"] .notice {
+.card[data-shape="notice"] .notice,
+.card[data-shape="tap"] .tapcard,
+.card[data-shape="result"] .result,
+.card[data-shape="undo"] .undo {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -414,4 +484,285 @@
   .transcript[data-empty="on"] .hint {
     animation: none;
   }
+}
+
+/* ---------- tap, result, undo ------------------------------------------- */
+
+.tapcard,
+.result {
+  flex-direction: column;
+  padding: 16px 18px 14px 20px;
+}
+
+.tap-head,
+.result-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.tap-warn {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: #f5c451;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tap-title {
+  flex: 1 1 auto;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.002em;
+  color: var(--ink);
+}
+
+.tap-body {
+  margin: 12px 0 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+/* The dismiss button is a countdown: its ring empties over the time the card
+ * stays, and holds still while the pointer is on the card. */
+.ring {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  position: relative;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ink);
+  transition: background 120ms ease;
+}
+
+.ring:hover {
+  background: var(--wash);
+}
+
+.ring svg {
+  grid-area: 1 / 1;
+  width: 30px;
+  height: 30px;
+}
+
+.ring-track,
+.ring-run {
+  fill: none;
+  stroke-width: 2;
+}
+
+.ring-track {
+  stroke: rgba(255, 255, 255, 0.12);
+}
+
+.ring-run {
+  stroke: rgba(255, 255, 255, 0.78);
+  stroke-linecap: round;
+  stroke-dasharray: 100.53;
+  stroke-dashoffset: 0;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+}
+
+.card[data-shape="tap"] .ring-run,
+.card[data-shape="result"] .ring-run {
+  animation: ring-run var(--stay, 6s) linear forwards;
+}
+
+.card:hover .ring-run {
+  animation-play-state: paused;
+}
+
+@keyframes ring-run {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 100.53;
+  }
+}
+
+.ring-x {
+  width: 16px !important;
+  height: 16px !important;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+}
+
+.result {
+  padding-bottom: 14px;
+}
+
+.result-wave {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.result-hint {
+  flex: 1 1 auto;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.result-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.result-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.result-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: rgba(241, 242, 247, 0.9);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.result-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.copy {
+  appearance: none;
+  border: 0;
+  border-radius: 12px;
+  padding: 9px 20px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.2);
+  transition:
+    background 140ms ease,
+    transform 160ms var(--ease-out);
+}
+
+.copy:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.copy:active {
+  transform: scale(0.97);
+}
+
+.copy.is-done {
+  background: rgba(143, 227, 198, 0.28);
+  color: var(--mint);
+}
+
+.undo {
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px 0 24px;
+}
+
+.undo-text {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.undo-button {
+  appearance: none;
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 17px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.1);
+  transition: background 140ms ease;
+}
+
+.undo-button:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.undo-bar {
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  bottom: 3px;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.undo-run {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  background: #fffbe8;
+  transform-origin: left center;
+}
+
+.card[data-shape="undo"] .undo-run {
+  animation: undo-run var(--stay, 5.5s) linear forwards;
+}
+
+.card[data-shape="undo"]:hover .undo-run {
+  animation-play-state: paused;
+}
+
+@keyframes undo-run {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .micpill {
+    transition-duration: 1ms;
+  }
+}
+
+/* The text layers keep their own width however far the card has grown. */
+.result {
+  inset: 0 auto 0 50%;
+  width: 420px;
+  margin-left: -210px;
+}
+
+.tapcard {
+  inset: 0 auto 0 50%;
+  width: 380px;
+  margin-left: -190px;
 }
