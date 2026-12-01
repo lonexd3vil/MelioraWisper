@@ -102,7 +102,16 @@
                 </span>
                 <select id="engine" class="select" aria-label="Speech to text engine"></select>
               </label>
+              <label class="row field" id="variant-row" hidden>
+                <span class="row-text">
+                  <span class="row-title">Size</span>
+                  <span class="row-detail" id="variant-detail">Bigger sizes are more accurate and slower.</span>
+                </span>
+                <select id="variant" class="select" aria-label="Model size"></select>
+              </label>
             </div>
+            <h2 class="section">Engines on this Mac</h2>
+            <div class="rows" id="engine-list"></div>
           </div>
 
           <div id="ai-chat" hidden>
