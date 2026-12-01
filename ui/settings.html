@@ -28,6 +28,31 @@
 
       <div class="panes">
         <section class="pane" id="pane-general" aria-labelledby="heading">
+          <div id="fn-block" hidden>
+            <h2 class="section">Dictation key</h2>
+            <div class="rows">
+              <div class="row static">
+                <span class="row-text">
+                  <span class="row-title">fn</span>
+                  <span class="row-detail">Hold fn and speak; release it to see the text. Tap fn twice to keep listening, then tap it once (or press ✓) to finish. A tap of a second or less is too short to dictate.</span>
+                </span>
+              </div>
+              <div class="row static" id="fn-trust" hidden>
+                <span class="row-text">
+                  <span class="row-title">Allow Accessibility</span>
+                  <span class="row-detail">macOS only tells an app about the fn key once it is allowed under Privacy &amp; Security → Accessibility (and Input Monitoring, on newer systems).</span>
+                </span>
+                <button id="fn-open" class="row-action" type="button">Open settings</button>
+              </div>
+              <div class="row static">
+                <span class="row-text">
+                  <span class="row-title">If the emoji picker opens</span>
+                  <span class="row-detail">In System Settings → Keyboard, set “Press 🌐 key to” to “Do Nothing”, so fn only dictates.</span>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div id="chord-block">
           <h2 class="section">Dictation shortcut</h2>
           <div class="rows" id="chords">
             <button class="row chord" data-index="0">
@@ -49,6 +74,7 @@
             Hold it and speak, or tap twice to keep listening. Press it once
             while the pill is listening to stop.
           </p>
+          </div>
 
           <h2 class="section">While recording</h2>
           <div class="rows">
