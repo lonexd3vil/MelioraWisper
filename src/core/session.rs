@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
@@ -20,6 +21,15 @@ use crate::core::{runtime, EventSink, LevelFrame, SessionState, UiEvent};
 
 const EXTENSION_ID: &str = "meliora-wisper";
 const EXTENSION_BUILD: &str = "meliora-wisper-0.1.0";
+
+/// The app's own artwork, inlined: the desktop takes a logo only as a data
+/// URI (never a path or a URL), under 24 KB.
+fn logo() -> String {
+    format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(include_bytes!("../../icons/64x64.png"))
+    )
+}
 
 pub struct ExtensionSession {
     data_root: PathBuf,
@@ -145,7 +155,8 @@ impl ExtensionSession {
                 "id": EXTENSION_ID,
                 "name": "MelioraWisper",
                 "developer": "Meliora",
-                "description": "Dictate anywhere; polish with the Brain; paste where you type."
+                "description": "Dictate anywhere; polish with the Brain; paste where you type.",
+                "logo": logo()
             }
         });
         let _ = socket.send(Message::Text(hello.to_string().into())).await;
