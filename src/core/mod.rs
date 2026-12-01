@@ -98,16 +98,37 @@ pub enum DictationEvent {
         /// long take and the chunks captured while the mic was open were
         /// stitched instead. The pill must say so.
         chunked: bool,
+        /// A long take (hands-free, or at least eight seconds): its words are
+        /// shown on a card with a Copy button once they are in.
+        long: bool,
     },
     Pasted {
         text: String,
+        /// Show the words on the result card as well as pasting them.
+        card: bool,
     },
+    /// Nothing editable had focus, so the words were copied and not pasted.
+    /// The card shows them with a Copy button.
+    NoTextbox {
+        text: String,
+    },
+    /// The key was tapped, not held, and no second tap followed.
+    TooShort,
+    /// Which microphone this turn opened.
+    Microphone {
+        name: String,
+    },
+    /// A cancelled long take came back through Undo.
+    Restored,
     /// A clipboard-history row copied again from the History panel.
     /// Copy-only: the panel holds the focus, so no keystroke is sent.
     Copied {
         text: String,
     },
-    Cancelled,
+    Cancelled {
+        /// A long take was cancelled: Undo can bring it back for a few seconds.
+        undoable: bool,
+    },
     Failed {
         message: String,
     },
