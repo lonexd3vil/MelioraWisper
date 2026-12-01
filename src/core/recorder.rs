@@ -742,8 +742,13 @@ impl LocalRecorder {
                 Err(error)
             }
             Err(_) => {
+                // The capture thread is stuck inside CoreAudio, which is where a
+                // microphone permission prompt that nobody has answered leaves
+                // it. Joining it would stick this call to it for good, and the
+                // turn would sit on "Listening" with no word of why: it is told
+                // to stop and left behind, and the person is told what to check.
                 let _ = stop_tx.send(());
-                let _ = join.join();
+                drop(join);
                 Err(
                     "The microphone did not start. Check the OS microphone permission for this app."
                         .into(),
