@@ -519,9 +519,9 @@ fn quit(handle: AppHandle) {
 
 // ---------- settings -------------------------------------------------------
 
-/// The two tabs' whole content, read from disk at the moment it is asked for.
-#[tauri::command]
-fn settings_snapshot(wisper: tauri::State<'_, Arc<Wisper>>) -> settings::Snapshot {
+/// The settings, read now, on the calling thread. For the commands that answer
+/// with a snapshot after changing something.
+fn snapshot_of(wisper: &Wisper) -> settings::Snapshot {
     let status = wisper
         .status
         .lock()
@@ -533,6 +533,29 @@ fn settings_snapshot(wisper: tauri::State<'_, Arc<Wisper>>) -> settings::Snapsho
         status,
         env!("CARGO_PKG_VERSION"),
     )
+}
+
+/// The two tabs' whole content, read from disk at the moment it is asked for.
+///
+/// Async on purpose: a plain command runs on the main thread, and this reads
+/// the history files from disk. The main thread is also what answers the
+/// global shortcut, so a read there is a shortcut that does not respond.
+#[tauri::command]
+async fn settings_snapshot(
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<settings::Snapshot, String> {
+    let status = wisper
+        .status
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    let store = wisper.store.clone();
+    let hotkeys = host::states();
+    tauri::async_runtime::spawn_blocking(move || {
+        settings::snapshot(&store, hotkeys, status, env!("CARGO_PKG_VERSION"))
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Record one captured chord and re-register both of them.
@@ -624,7 +647,7 @@ fn save_hotkey(
     // registration, so the new name arrives through the same path a launch uses.
     (state.sink)(UiEvent::Shell(ShellEvent::HotkeysChanged));
     let _ = handle.emit("wisper://hotkeys", &spec);
-    Ok(settings_snapshot(wisper))
+    Ok(snapshot_of(&wisper))
 }
 
 #[tauri::command]
@@ -633,7 +656,7 @@ fn clear_histories(handle: AppHandle, wisper: tauri::State<'_, Arc<Wisper>>) -> 
     History::new(&state.store).clear();
     ClipboardHistory::new(&state.store).clear();
     notice(&handle, "History cleared", false);
-    settings_snapshot(wisper)
+    snapshot_of(&wisper)
 }
 
 /// Copy one clipboard-history row back onto the clipboard. Copy only: the
