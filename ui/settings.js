@@ -39,6 +39,12 @@ function render(next) {
   if (next.statusBad) dot.classList.add("bad");
   else if (next.status === "Ready") dot.classList.add("ready");
 
+  // On a Mac the key is fn and is not a setting: the chord rows give way to
+  // what fn does, and to whether the system lets this app hear it.
+  $("fn-block").hidden = !next.fnKey;
+  $("chord-block").hidden = Boolean(next.fnKey);
+  $("fn-trust").hidden = !next.fnKey || next.fnTrusted;
+
   next.hotkeys.slice(0, chords.length).forEach((hotkey, index) => {
     const row = chords[index];
     const detail = row.querySelector("[data-detail]");
@@ -203,6 +209,8 @@ for (const row of chords) {
   row.addEventListener("click", () => beginCapture(Number(row.dataset.index)));
 }
 
+$("fn-open").addEventListener("click", () => invoke("open_accessibility").catch(() => {}));
+
 document.addEventListener("keydown", (event) => {
   if (capturing !== null) {
     event.preventDefault();
@@ -338,7 +346,7 @@ function renderEngines() {
       let label = row.label;
       if (row.id === "" && ext.defaultEngine) label = `Meliora default (${ext.defaultEngine})`;
       // Never silently grey a choice out: say why it cannot run right now.
-      if (row.available === false) label += " — unavailable";
+      if (row.available === false && row.id !== stored) label += " — unavailable";
       return option(row.id, label);
     }),
   );
