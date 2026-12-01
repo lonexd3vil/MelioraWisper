@@ -1166,3 +1166,83 @@ mod tests {
         }
     }
 }
+
+/// Whether the focused control of the frontmost app takes text.
+///
+/// `Some(true)` for a text field, text area, combo box or search field;
+/// `Some(false)` when something is focused that plainly does not (a button, a
+/// list, a web page's body); `None` when the answer cannot be had (no
+/// Accessibility permission, an app that publishes nothing, another OS). Only a
+/// plain `Some(false)` stops a paste: an unknown focus is still pasted into,
+/// because refusing to paste into an app that merely does not describe itself
+/// would break the apps that matter most (Electron editors).
+pub fn focused_takes_text() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        const SCRIPT: &str = r#"tell application "System Events"
+  set p to first application process whose frontmost is true
+  try
+    return value of attribute "AXRole" of (value of attribute "AXFocusedUIElement" of p)
+  on error
+    return ""
+  end try
+end tell"#;
+        let mut child = Command::new("osascript")
+            .args(["-e", SCRIPT])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(1_500);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                _ => {
+                    let _ = child.kill();
+                    return None;
+                }
+            }
+        }
+        let output = child.wait_with_output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let role = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        classify_role(&role)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// What an Accessibility role says about taking text. Pure, so the table is
+/// testable without a screen.
+pub fn classify_role(role: &str) -> Option<bool> {
+    match role {
+        "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField" => Some(true),
+        "AXButton" | "AXStaticText" | "AXImage" | "AXRow" | "AXOutline" | "AXTable" | "AXList"
+        | "AXScrollArea" | "AXWebArea" | "AXToolbar" | "AXMenuItem" | "AXMenuBarItem"
+        | "AXCheckBox" | "AXRadioButton" | "AXWindow" | "AXSplitGroup" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::classify_role;
+
+    #[test]
+    fn text_controls_take_text_and_plain_ones_do_not() {
+        assert_eq!(classify_role("AXTextArea"), Some(true));
+        assert_eq!(classify_role("AXTextField"), Some(true));
+        assert_eq!(classify_role("AXButton"), Some(false));
+        assert_eq!(classify_role("AXWebArea"), Some(false));
+        assert_eq!(classify_role(""), None);
+        assert_eq!(classify_role("AXGroup"), None);
+    }
+}
