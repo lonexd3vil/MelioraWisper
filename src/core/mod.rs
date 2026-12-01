@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod clipboard;
 pub mod dictation;
 pub mod dictionary;
+pub mod extconfig;
 pub mod history;
 pub mod hotkey;
 pub mod inserter;
@@ -33,9 +34,13 @@ use tokio::runtime::{Builder, Runtime};
 pub enum UiEvent {
     Session(SessionState),
     Levels(LevelFrame),
-    Interim { text: String },
+    Interim {
+        text: String,
+    },
     Dictation(DictationEvent),
     Shell(ShellEvent),
+    /// The desktop changed (or first told us) this app's configuration.
+    Config,
 }
 
 /// Whether the desktop can be used right now.
