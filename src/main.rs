@@ -966,8 +966,22 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
                 *status = (message.clone(), true);
             }
         }
-        UiEvent::Shell(ShellEvent::Press) | UiEvent::Shell(ShellEvent::Toggle) => {
+        // The key and the tray's Dictate are verbs for the turn, not only news
+        // for the page: nothing else starts or ends a dictation from them, so
+        // this is where they reach it. The target app is noted first, while the
+        // app the person was in is still frontmost.
+        UiEvent::Shell(ShellEvent::Press) => {
+            eprintln!("meliora-wisper: key down");
             record_target(wisper);
+            wisper.dictation.press();
+        }
+        UiEvent::Shell(ShellEvent::Release) => {
+            eprintln!("meliora-wisper: key up");
+            wisper.dictation.release();
+        }
+        UiEvent::Shell(ShellEvent::Toggle) => {
+            record_target(wisper);
+            wisper.dictation.toggle();
         }
         UiEvent::Shell(ShellEvent::ShowSettings) => show_settings(handle, "general"),
         UiEvent::Shell(ShellEvent::ShowHistory) => show_settings(handle, "history"),
