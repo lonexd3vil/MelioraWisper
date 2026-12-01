@@ -13,6 +13,7 @@ const $ = (id) => document.getElementById(id);
 
 const panes = {
   general: $("pane-general"),
+  ai: $("pane-ai"),
   history: $("pane-history"),
 };
 const tabs = Array.from(document.querySelectorAll(".tab"));
@@ -120,11 +121,15 @@ function showTab(name) {
   for (const button of tabs) {
     button.classList.toggle("is-on", button.dataset.tab === name);
   }
-  $("heading").textContent = name === "history" ? "History" : "Settings";
+  $("heading").textContent =
+    name === "history" ? "History" : name === "ai" ? "Speech & AI" : "Settings";
   $("subheading").textContent =
     name === "history"
       ? "What was pasted, where, and when."
-      : "Shortcuts, insertion and what has been pasted.";
+      : name === "ai"
+        ? "How your voice becomes text, and what polishes it."
+        : "Shortcuts, insertion and what has been pasted.";
+  if (name === "ai") loadAi();
   // Re-read on every visit: a paste that landed while another tab was showing
   // must be in the list the moment History is opened.
   refresh();
@@ -237,10 +242,184 @@ document.addEventListener("keydown", (event) => {
     invoke("quit").catch(() => {});
     return;
   }
-  if (command && (event.key === "1" || event.key === "2")) {
+  if (command && ["1", "2", "3"].includes(event.key)) {
     event.preventDefault();
-    showTab(event.key === "1" ? "general" : "history");
+    showTab(["general", "ai", "history"][Number(event.key) - 1]);
   }
+});
+
+// ---- Speech & AI ----------------------------------------------------------
+//
+// The desktop owns these choices (Settings → Extensions → MelioraWisper). The
+// page reads them from Rust, which holds what the desktop last said, and every
+// change goes back to the desktop first; the window only ever shows what the
+// desktop accepted. A change made over there arrives as a `config` event.
+
+let ext = null;
+let options = null;
+/// Models already read, by provider id.
+const modelsByProvider = {};
+let aiError = "";
+
+function option(value, label, disabled = false) {
+  const element = document.createElement("option");
+  element.value = value;
+  element.textContent = label;
+  element.disabled = disabled;
+  return element;
+}
+
+function providerOf(model) {
+  if (!model) return "";
+  if (model.startsWith("meliora:cloud")) return "cloud";
+  const slash = model.indexOf("/");
+  const head = slash < 0 ? model : model.slice(0, slash);
+  return head.startsWith("provider:") || head.startsWith("harness:") ? head : "";
+}
+
+function renderAi() {
+  const note = $("ai-sync");
+  note.classList.toggle("bad", Boolean(aiError));
+  if (aiError) {
+    note.textContent = aiError;
+  } else if (!ext || !ext.synced) {
+    note.textContent = "Waiting for Meliora Desktop…";
+  } else {
+    note.textContent = "Kept in step with Meliora Desktop.";
+  }
+  const uses = new Set(ext ? ext.uses : []);
+  $("ai-speech").hidden = !uses.has("transcription");
+  $("ai-chat").hidden = !uses.has("chat");
+  if (!ext || !ext.synced) return;
+
+  if (uses.has("transcription")) {
+    const select = $("engine");
+    const engines = (options && options.transcription && options.transcription.engines) || [];
+    const rows = engines.length ? engines : [{ id: "", label: "Meliora default", available: true }];
+    select.replaceChildren(
+      ...rows.map((row) =>
+        option(
+          row.id,
+          row.id === "" && ext.defaultEngine ? `Meliora default (${ext.defaultEngine})` : row.label,
+          row.available === false,
+        ),
+      ),
+    );
+    if (!rows.some((row) => row.id === ext.transcriptionEngine)) {
+      select.append(option(ext.transcriptionEngine, ext.transcriptionEngine));
+    }
+    select.value = ext.transcriptionEngine;
+    const chosen = rows.find((row) => row.id === ext.transcriptionEngine);
+    $("engine-detail").textContent =
+      chosen && chosen.detail ? chosen.detail : "What turns your voice into words.";
+  }
+
+  if (uses.has("chat")) {
+    const providers = (options && options.chat && options.chat.providers) || [
+      { id: "", label: "Meliora" },
+    ];
+    const current = providerOf(ext.model);
+    const select = $("provider");
+    select.replaceChildren(...providers.map((p) => option(p.id, p.label)));
+    select.value = providers.some((p) => p.id === current) ? current : providers[0].id;
+    renderModels(select.value);
+  }
+}
+
+function renderModels(provider) {
+  const select = $("model");
+  const detail = $("model-detail");
+  if (provider === "") {
+    select.replaceChildren(option("", "Meliora default"));
+    select.value = "";
+    select.disabled = true;
+    detail.textContent = "Meliora chooses the model.";
+    return;
+  }
+  const models = modelsByProvider[provider];
+  if (!models) {
+    select.replaceChildren(option("", "Loading models…"));
+    select.disabled = true;
+    detail.textContent = provider.startsWith("harness:")
+      ? "Starting the agent to read its models…"
+      : "Reading the provider’s models…";
+    loadModels(provider);
+    return;
+  }
+  select.disabled = false;
+  select.replaceChildren(
+    ...models.map((m) => option(m.id, m.label, m.available === false)),
+  );
+  if (!models.some((m) => m.id === ext.model)) {
+    select.prepend(option("", "Choose a model…", true));
+    select.value = "";
+  } else {
+    select.value = ext.model;
+  }
+  detail.textContent = models.length ? "" : "This provider listed no models.";
+}
+
+function loadModels(provider) {
+  invoke("ext_options", { provider })
+    .then((answer) => {
+      modelsByProvider[provider] = answer.models || [];
+      if ($("provider").value === provider) renderModels(provider);
+    })
+    .catch((error) => {
+      aiError = String(error);
+      renderAi();
+    });
+}
+
+function loadAi() {
+  invoke("ext_config")
+    .then((next) => {
+      ext = next;
+      aiError = "";
+      renderAi();
+      if (!ext.synced || options) return;
+      return invoke("ext_options").then((answer) => {
+        options = answer;
+        renderAi();
+      });
+    })
+    .catch((error) => {
+      aiError = String(error);
+      renderAi();
+    });
+}
+
+function setExt(patch) {
+  invoke("ext_set", { patch })
+    .then((next) => {
+      ext = next;
+      aiError = "";
+      renderAi();
+    })
+    .catch((error) => {
+      aiError = String(error);
+      loadAi();
+    });
+}
+
+$("engine").addEventListener("change", (event) =>
+  setExt({ transcriptionEngine: event.target.value }),
+);
+
+$("provider").addEventListener("change", (event) => {
+  const provider = event.target.value;
+  if (provider === "") {
+    setExt({ model: "" });
+    return;
+  }
+  const models = modelsByProvider[provider];
+  const first = models && models.find((m) => m.available !== false);
+  if (first) setExt({ model: first.id });
+  else renderModels(provider);
+});
+
+$("model").addEventListener("change", (event) => {
+  if (event.target.value) setExt({ model: event.target.value });
 });
 
 // ---- actions --------------------------------------------------------------
@@ -283,7 +462,12 @@ $("head").addEventListener("mousedown", (event) => {
 listen("wisper://settings-tab", (event) => showTab(String(event.payload)));
 // Any event may have changed a count (a paste, a refusal, the desktop's
 // state), so the open window re-reads rather than trusting what it holds.
-listen("wisper://event", () => refresh());
+listen("wisper://event", (event) => {
+  refresh();
+  // The desktop changed this app's configuration: from its own window, or from
+  // ours. Either way the page re-reads rather than trusting what it holds.
+  if (event.payload && event.payload.kind === "config") loadAi();
+});
 listen("wisper://hotkeys", () => refresh());
 window.addEventListener("focus", refresh);
 
