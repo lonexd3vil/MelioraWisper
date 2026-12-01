@@ -36,7 +36,7 @@ pub(crate) fn hello_frame() -> Value {
             "developer": "Meliora",
             "description": "Dictate anywhere; polish with the Brain; paste where you type.",
             "logo": logo(),
-            "namespaces": ["voice"]
+            "namespaces": ["voice", "transcription", "inference", "models"]
         }
     })
 }
@@ -190,6 +190,19 @@ impl ExtensionSession {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
         let payload = value.get("payload").cloned().unwrap_or(Value::Null);
         match kind {
+            // The desktop's answer to our hello carries our configuration, and
+            // it pushes the same object whenever it changes — from its own
+            // window or from ours.
+            "helloResult" | "settings" => {
+                let settings = if kind == "helloResult" {
+                    payload.get("settings").cloned().unwrap_or(Value::Null)
+                } else {
+                    payload
+                };
+                if settings.is_object() && crate::core::extconfig::apply(&settings) {
+                    (self.sink)(UiEvent::Config);
+                }
+            }
             "voiceLevel" => {
                 let bands = payload
                     .get("bands")
@@ -334,7 +347,14 @@ mod tests {
         assert_eq!(frame["type"], "hello");
         assert_eq!(frame["payload"]["id"], EXTENSION_ID);
         // The gear draws these before the first request; they grant nothing.
-        assert_eq!(frame["payload"]["namespaces"], serde_json::json!(["voice"]));
+        // What it calls: the live meter, speech to text, the polish pass and
+        // the model lifecycle. The desktop shows a configuration for exactly
+        // these, so declaring less hides a choice and declaring more offers one
+        // this app never uses.
+        assert_eq!(
+            frame["payload"]["namespaces"],
+            serde_json::json!(["voice", "transcription", "inference", "models"])
+        );
     }
 
     use super::*;
