@@ -37,19 +37,24 @@
         </button>
       </div>
 
-      <!-- Live: the state dot, the tape, and the two verbs. -->
+      <!-- Live: what was heard so far over the voice tape, with the two
+           verbs. The words sit above the controls so the transcript can
+           grow into two lines without moving anything else. -->
       <div class="live">
-        <span id="dot" class="dot" aria-hidden="true"></span>
-        <canvas id="tape" width="140" height="38" aria-hidden="true"></canvas>
-        <!-- What the desktop heard, as it hears it: the tail of the interim
-             line, so the words appear while the person is still speaking. -->
-        <span id="words" class="words" aria-live="polite"></span>
-        <button class="verb commit" type="button" data-verb="commit" aria-label="Paste">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.6l4 4L18 7.6" /></svg>
-        </button>
-        <button class="verb discard" type="button" data-verb="discard" aria-label="Discard">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>
-        </button>
+        <div id="transcript" class="transcript" data-empty="on">
+          <span id="words" class="words" aria-live="polite"></span>
+          <span class="hint" aria-hidden="true">Listening…</span>
+        </div>
+        <div class="controls">
+          <span id="dot" class="dot" aria-hidden="true"></span>
+          <canvas id="tape" width="240" height="36" aria-hidden="true"></canvas>
+          <button class="verb commit" type="button" data-verb="commit" aria-label="Paste">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.6l4 4L18 7.6" /></svg>
+          </button>
+          <button class="verb discard" type="button" data-verb="discard" aria-label="Discard">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>
+          </button>
+        </div>
       </div>
 
       <!-- Notice: the mark, then the sentence over up to three lines. -->
