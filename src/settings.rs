@@ -59,6 +59,10 @@ pub struct Snapshot {
     pub history: Vec<DictationRow>,
     pub clipboard: Vec<ClipboardRow>,
     pub version: String,
+    /// The dictation key is fn (a Mac), not a chord the person chose.
+    pub fn_key: bool,
+    /// The system lets this app see the fn key.
+    pub fn_trusted: bool,
 }
 
 /// Build the snapshot from what is on disk right now.
@@ -96,6 +100,8 @@ pub fn snapshot(
             })
             .collect(),
         version: version.to_string(),
+        fn_key: false,
+        fn_trusted: false,
     }
 }
 
