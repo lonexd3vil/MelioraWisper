@@ -202,6 +202,11 @@
 /* ---------- live -------------------------------------------------------- */
 
 .live {
+  /* The layer is its shape's own width at all times, so the transcript wraps
+   * the same way while the card is still growing into it. */
+  inset: 0 auto 0 50%;
+  width: 360px;
+  margin-left: -180px;
   flex-direction: column;
   padding: 11px 12px 8px 18px;
   gap: 4px;
@@ -214,17 +219,23 @@
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
+  overflow-x: hidden;
+  /* Up to three lines the card grows to fit; past that the words scroll. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   padding-right: 6px;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 46%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 46%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
+}
+
+.transcript::-webkit-scrollbar {
+  display: none;
 }
 
 .words {
   display: block;
+  flex: none;
   color: var(--ink);
   font-size: 12.5px;
   line-height: 16px;
