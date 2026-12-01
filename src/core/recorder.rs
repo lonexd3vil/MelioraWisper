@@ -1089,6 +1089,14 @@ fn finalise(samples: &Arc<Mutex<Vec<f32>>>, channels: usize, rate: u32) -> Resul
     Ok(wav_16k_mono(&samples, channels, rate))
 }
 
+/// The name of the input device a capture would open now.
+pub fn input_device_name() -> String {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|device| device.name().ok())
+        .unwrap_or_else(|| "the default microphone".to_string())
+}
+
 fn capture(
     stop: Receiver<()>,
     ready: Sender<Result<(usize, u32), String>>,
