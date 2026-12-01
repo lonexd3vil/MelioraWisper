@@ -10,6 +10,13 @@
   <body class="pill-body">
     <!-- The card is the whole window: the native frame is resized to this
          element, so nothing transparent around it can swallow a click. -->
+    <div id="stage" class="stage">
+    <!-- Which microphone is open: a second pill that comes out of the card when
+         dictation starts and fades after a moment. -->
+    <div id="micpill" class="micpill" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><rect x="9.2" y="3.4" width="5.6" height="10.4" rx="2.8" /><path d="M5.8 11.6a6.2 6.2 0 0 0 12.4 0M12 17.8v2.8" /></svg>
+      <span id="micname"></span>
+    </div>
     <div id="card" class="card" data-shape="rest" data-hover="off" data-ready="off">
       <!-- Rest and hover: one mic, then the options unfurling out of it. -->
       <div class="options">
@@ -64,6 +71,41 @@
         </span>
         <p id="notice" class="notice-text"></p>
       </div>
+
+      <!-- A tap, not a hold. -->
+      <div class="tapcard">
+        <div class="tap-head">
+          <svg class="tap-warn" viewBox="0 0 24 24"><path d="M12 4.2 21 19.8H3z" /><path d="M12 10v4.4M12 16.9v.2" /></svg>
+          <span class="tap-title">Don’t tap. Hold down fn.</span>
+          <button class="ring" type="button" data-verb="close" aria-label="Dismiss">
+            <svg viewBox="0 0 36 36"><circle class="ring-track" cx="18" cy="18" r="16" /><circle class="ring-run" cx="18" cy="18" r="16" /></svg>
+            <svg class="ring-x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+          </button>
+        </div>
+        <p class="tap-body">Hold down fn while speaking, release to see text.</p>
+      </div>
+
+      <!-- The words of a long dictation, or of one that had nowhere to go. -->
+      <div class="result">
+        <div class="result-head">
+          <svg class="result-wave" viewBox="0 0 24 24"><path d="M5 9v6M9 6v12M13 8v8M17 10v4M21 11v2" /></svg>
+          <span id="result-hint" class="result-hint"></span>
+          <button class="ring" type="button" data-verb="close" aria-label="Dismiss">
+            <svg viewBox="0 0 36 36"><circle class="ring-track" cx="18" cy="18" r="16" /><circle class="ring-run" cx="18" cy="18" r="16" /></svg>
+            <svg class="ring-x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+          </button>
+        </div>
+        <div id="result-scroll" class="result-scroll"><p id="result-text" class="result-text"></p></div>
+        <div class="result-foot"><button id="result-copy" class="copy" type="button">Copy</button></div>
+      </div>
+
+      <!-- A cancelled long take, with a few seconds to take it back. -->
+      <div class="undo">
+        <span class="undo-text">Transcript cancelled</span>
+        <button id="undo-button" class="undo-button" type="button">Undo</button>
+        <span class="undo-bar"><span class="undo-run"></span></span>
+      </div>
+    </div>
     </div>
     <script src="pill.js"></script>
   </body>
