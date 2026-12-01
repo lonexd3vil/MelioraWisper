@@ -104,10 +104,23 @@ function emptyRow(sentence) {
   return li;
 }
 
+// Re-reads the settings, at most a few times a second. The snapshot reads the
+// history files, and the events that ask for it include the microphone's meter
+// at sixty a second: asked for on every one, the read kept the app's main
+// thread so busy that the shortcut and the buttons stopped answering.
+let refreshTimer = 0;
+let refreshedAt = 0;
+
 function refresh() {
-  invoke("settings_snapshot")
-    .then(render)
-    .catch(() => {});
+  const wait = Math.max(0, 250 - (performance.now() - refreshedAt));
+  if (refreshTimer) return;
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = 0;
+    refreshedAt = performance.now();
+    invoke("settings_snapshot")
+      .then(render)
+      .catch(() => {});
+  }, wait);
 }
 
 // ---- tabs -----------------------------------------------------------------
@@ -554,6 +567,9 @@ listen("wisper://settings-tab", (event) => showTab(String(event.payload)));
 // Any event may have changed a count (a paste, a refusal, the desktop's
 // state), so the open window re-reads rather than trusting what it holds.
 listen("wisper://event", (event) => {
+  // The meter and the live words change nothing the window shows.
+  const kind = event.payload && event.payload.kind;
+  if (kind === "levels" || kind === "interim") return;
   refresh();
   // The desktop changed this app's configuration: from its own window, or from
   // ours. Either way the page re-reads rather than trusting what it holds.
