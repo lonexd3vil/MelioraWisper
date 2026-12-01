@@ -1,12 +1,8 @@
 //! The fn key as the dictation key.
 //!
-//! macOS does not offer fn as a global shortcut: it is a modifier, reported only
-//! as a change in the modifier flags. So the key is read from those changes — a
-//! global monitor for events in other apps and a local one for events in this
-//! app's own windows — and turned into the same press and release the shortcut
-//! crate used to send. The global monitor needs the Accessibility permission
-//! (Input Monitoring on newer systems); without it the OS delivers nothing, so
-//! the caller asks [`trusted`] and tells the person what to allow.
+//! macOS does not offer fn as a global shortcut: it is a modifier. The key is
+//! read from the system's modifier state and turned into the same press and
+//! release the shortcut crate used to send.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -52,47 +48,49 @@ pub fn request_trust() {
     }
 }
 
-/// Start listening for the fn key. Call once, on the main thread.
+/// Start listening for the fn key. Call once.
+///
+/// The key is read by polling the system's modifier state, not through event
+/// monitors. A monitor only hears other apps' keystrokes once the system has
+/// granted Input Monitoring to *this* process, and for a build started from a
+/// terminal the grant belongs to the terminal, so the monitor simply never
+/// fired. The state query needs no permission at all and answers in
+/// microseconds, so a short poll is exact and always works.
+///
+/// fn is also the flag the arrow, page, home/end, delete and function keys
+/// raise while they are down (they live on the fn layer), so fn only counts
+/// when none of those is held: pressing an arrow must not start a dictation.
 pub fn install(events: EventSink) {
-    use std::ptr::NonNull;
-
-    use block2::RcBlock;
-    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
-
-    fn on_flags(flags: NSEventModifierFlags, events: &EventSink) {
-        let down = flags.contains(NSEventModifierFlags::Function);
-        if DOWN.swap(down, Ordering::SeqCst) == down {
-            return;
-        }
-        events(UiEvent::Shell(if down {
-            ShellEvent::Press
-        } else {
-            ShellEvent::Release
-        }));
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceFlagsState(state_id: i32) -> u64;
+        fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
     }
+    const HID_STATE: i32 = 1;
+    const SECONDARY_FN: u64 = 0x0080_0000;
+    // Arrows, home/end, page up/down, forward delete, F1–F20.
+    const FN_LAYER_KEYS: [u16; 31] = [
+        123, 124, 125, 126, 115, 119, 116, 121, 117, 122, 120, 99, 118, 96, 97, 98, 100, 101,
+        109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90, 114, 71,
+    ];
 
-    let global_events = events.clone();
-    let global = RcBlock::new(move |event: NonNull<NSEvent>| {
-        let event = unsafe { event.as_ref() };
-        on_flags(event.modifierFlags(), &global_events);
-    });
-    let monitor =
-        NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &global);
-
-    let local_events = events;
-    let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
-        let flags = unsafe { event.as_ref() }.modifierFlags();
-        on_flags(flags, &local_events);
-        event.as_ptr()
-    });
-    let local_monitor = unsafe {
-        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &local)
-    };
-
-    // The monitors live as long as the app. AppKit keeps the blocks it was
-    // given; the tokens are leaked so nothing removes them.
-    std::mem::forget(monitor);
-    std::mem::forget(local_monitor);
-    std::mem::forget(global);
-    std::mem::forget(local);
+    std::thread::Builder::new()
+        .name("wisper-fn".into())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let flags = unsafe { CGEventSourceFlagsState(HID_STATE) };
+            let down = flags & SECONDARY_FN != 0
+                && !FN_LAYER_KEYS
+                    .iter()
+                    .any(|key| unsafe { CGEventSourceKeyState(HID_STATE, *key) });
+            if DOWN.swap(down, Ordering::SeqCst) == down {
+                continue;
+            }
+            events(UiEvent::Shell(if down {
+                ShellEvent::Press
+            } else {
+                ShellEvent::Release
+            }));
+        })
+        .ok();
 }
