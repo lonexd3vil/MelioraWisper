@@ -2,11 +2,13 @@
  *
  *   rest    68 × 20   one mic
  *   hover  212 × 34   mic, then History and Settings, named
- *   live   300 × 44   dot, tape, the realtime words, ✓, ✕
+ *   live   360 × 84   the words as they are heard, over the voice tape
  *   notice 244 × 56+  mark, then the sentence over up to three lines
  *
- * Only the current shape is displayed; the others are laid out already so a
- * shape change is a size tween and nothing else. */
+ * The page sets --w and --h for the shape on show, so the card's size is a
+ * real, animatable number rather than whatever its content measures mid-way.
+ * Every layer lives in the card at once and only fades: a shape change is a
+ * size tween and a crossfade, and nothing is laid out again halfway. */
 
 .pill-body {
   display: flex;
@@ -14,50 +16,98 @@
   justify-content: center;
 }
 
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
 .card {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-}
-
-.card[data-shape="rest"],
-.card[data-shape="hover"] {
-  height: 20px;
-  min-width: 68px;
-  padding: 0 6px;
-  border-radius: 10px;
-}
-
-.card[data-shape="hover"] {
-  height: 34px;
-  border-radius: 17px;
+  position: relative;
+  flex: none;
+  width: var(--w, 68px);
+  height: var(--h, 20px);
+  border-radius: calc(var(--h, 20px) / 2);
+  transition:
+    width 340ms var(--ease-soft),
+    height 340ms var(--ease-soft),
+    border-radius 340ms var(--ease-soft),
+    box-shadow 240ms ease;
+  will-change: width, height;
 }
 
 .card[data-shape="live"] {
-  width: 300px;
-  height: 44px;
-  padding: 0 10px 0 12px;
-  border-radius: 22px;
+  border-radius: 28px;
 }
 
 .card[data-shape="notice"] {
-  min-width: 244px;
-  min-height: 56px;
-  padding: 10px 16px;
   border-radius: 18px;
+}
+
+/* The glass: a faint top light that gives the capsule a surface instead of a
+ * flat fill, and a mint rim that comes up while it listens. */
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(120% 90% at 50% -30%, rgba(255, 255, 255, 0.09), transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 40%);
+  pointer-events: none;
+}
+
+.card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(143, 227, 198, 0);
+  transition: box-shadow 300ms ease;
+  pointer-events: none;
+}
+
+.card[data-shape="live"][data-speech="on"]::after {
+  box-shadow: inset 0 0 0 1px rgba(143, 227, 198, 0.34);
+}
+
+/* Layers ------------------------------------------------------------------ */
+
+.options,
+.live,
+.notice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  filter: blur(4px);
+  transition:
+    opacity 160ms ease,
+    filter 200ms ease,
+    visibility 0s linear 200ms;
+}
+
+.card[data-shape="rest"] .options,
+.card[data-shape="hover"] .options,
+.card[data-shape="live"] .live,
+.card[data-shape="notice"] .notice {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  filter: none;
+  /* The incoming layer waits for the card to be most of the way there. */
+  transition:
+    opacity 200ms ease 110ms,
+    filter 240ms ease 110ms,
+    visibility 0s;
 }
 
 /* ---------- rest / hover ------------------------------------------------ */
 
 .options {
-  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0;
-}
-
-.card[data-shape="hover"] .options {
   gap: 6px;
 }
 
@@ -66,32 +116,56 @@
   border: 0;
   background: transparent;
   color: var(--ink-3);
-  width: 0;
-  padding: 0;
+  height: 26px;
   margin: 0;
+  padding: 0 9px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
+  gap: 5px;
+  flex: none;
   border-radius: 999px;
-  overflow: hidden;
   transition:
-    width 200ms cubic-bezier(0.22, 1, 0.36, 1),
     color 120ms ease,
-    background 120ms ease;
+    background 120ms ease,
+    opacity 220ms ease,
+    transform 340ms var(--ease-soft);
+}
+
+.option.named {
+  width: 82px;
+  /* Laid out at full width from the first frame, so the card widening is the
+   * only motion: the words fade and slide in, they never reflow. */
+  opacity: 0;
+}
+
+.option[data-verb="history"] {
+  transform: translateX(10px);
+}
+
+.option[data-verb="settings"] {
+  transform: translateX(-10px);
+}
+
+.card[data-shape="hover"] .option.named {
+  opacity: 1;
+  transform: none;
+  transition-delay: 40ms;
 }
 
 .option.mic {
-  width: 20px;
+  width: 26px;
+  padding: 0;
+  justify-content: center;
   color: var(--ink-2);
 }
 
-/* The two named options: an icon and its word. The word is laid out at full
- * width from the first frame and only fades in, so the card's expansion is the
- * one animation and the text cannot pop the layout halfway through it. */
-.option.named {
-  justify-content: flex-start;
-  gap: 5px;
-  padding: 0;
+.card[data-ready="off"] .option.mic {
+  color: var(--ink-3);
+}
+
+.card[data-shape="hover"] .option.mic {
+  color: var(--ink);
 }
 
 .option .name {
@@ -99,42 +173,6 @@
   line-height: 1;
   white-space: nowrap;
   color: inherit;
-  opacity: 0;
-  transform: translateX(-3px);
-  transition:
-    opacity 120ms ease,
-    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.card[data-ready="off"] .option.mic {
-  color: var(--ink-3);
-}
-
-.card[data-shape="hover"] .option {
-  width: 26px;
-  height: 26px;
-}
-
-.card[data-shape="hover"] .option.mic {
-  color: var(--ink);
-}
-
-.card[data-shape="hover"] .option.named {
-  height: 26px;
-  padding: 0 9px;
-}
-
-.card[data-shape="hover"] .option[data-verb="history"] {
-  width: 78px;
-}
-
-.card[data-shape="hover"] .option[data-verb="settings"] {
-  width: 84px;
-}
-
-.card[data-shape="hover"] .option .name {
-  opacity: 1;
-  transform: none;
 }
 
 .option:hover {
@@ -164,86 +202,117 @@
 /* ---------- live -------------------------------------------------------- */
 
 .live {
-  display: none;
-  align-items: center;
-  width: 100%;
-  gap: 8px;
+  flex-direction: column;
+  padding: 11px 12px 8px 18px;
+  gap: 4px;
 }
 
-.card[data-shape="live"] .live {
+/* Two lines of the newest words. The span is anchored to the bottom of a
+ * fixed box and the top edge fades, so a growing sentence scrolls up into the
+ * fade instead of pushing the controls or being cut mid-glyph. */
+.transcript {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  padding-right: 6px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 46%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 46%);
 }
 
-.card[data-shape="live"] .options,
-.card[data-shape="notice"] .options {
-  display: none;
+.words {
+  display: block;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.002em;
+  text-align: left;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.transcript[data-empty="off"] .words {
+  opacity: 1;
+}
+
+.hint {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--ink-3);
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.transcript[data-empty="on"] .hint {
+  opacity: 1;
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
 }
 
 .dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--ink-3);
   flex: none;
-  transition: background 160ms ease;
+  transition:
+    background 200ms ease,
+    box-shadow 200ms ease;
 }
 
 .card[data-speech="on"] .dot,
 .card[data-hands-free="on"] .dot {
   background: var(--mint);
+  box-shadow: 0 0 8px rgba(143, 227, 198, 0.7);
 }
 
 #tape {
   flex: 1 1 auto;
-  height: 38px;
-  width: auto;
+  height: 36px;
+  width: 100%;
   min-width: 0;
   display: block;
-}
-
-/* The interim line, as it arrives: dim, one line, cut at the front so the
- * newest words are the ones you can read. No layout jump — the tape gives up
- * its width only while there is something to show. */
-.words {
-  flex: 0 0 0;
-  max-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  direction: rtl;
-  text-align: left;
-  color: var(--ink-2);
-  font-size: 10.5px;
-  line-height: 1.2;
-  letter-spacing: 0.004em;
-  opacity: 0;
-  transition:
-    max-width 180ms ease,
-    opacity 160ms ease;
-}
-
-.card[data-words="on"] .words {
-  flex: 1 1 150px;
-  max-width: 176px;
-  opacity: 1;
-}
-
-.card[data-words="on"] #tape {
-  flex: 1 1 70px;
 }
 
 .verb {
   appearance: none;
   border: 0;
   background: transparent;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  transition: background 120ms ease;
+  transition:
+    background 120ms ease,
+    transform 160ms var(--ease-out);
 }
 
 .verb svg {
@@ -265,23 +334,20 @@
 
 .verb:hover {
   background: var(--wash);
+  transform: scale(1.06);
 }
 
 .verb:active {
   background: var(--press);
+  transform: scale(0.96);
 }
 
 /* ---------- notice ------------------------------------------------------ */
 
 .notice {
-  display: none;
   align-items: flex-start;
   gap: 10px;
-  width: 100%;
-}
-
-.card[data-shape="notice"] .notice {
-  display: flex;
+  padding: 10px 16px;
 }
 
 .notice .mark {
@@ -310,6 +376,9 @@
 
 .notice-text {
   margin: 0;
+  /* The card is the notice's fixed width, so the sentence wraps the same way
+   * whether or not the card has finished growing when it is measured. */
+  width: 186px;
   color: var(--ink);
   font-size: 11px;
   line-height: 1.32;
@@ -320,4 +389,18 @@
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .option,
+  .options,
+  .live,
+  .notice {
+    transition-duration: 1ms;
+    transition-delay: 0s;
+  }
+  .transcript[data-empty="on"] .hint {
+    animation: none;
+  }
 }
