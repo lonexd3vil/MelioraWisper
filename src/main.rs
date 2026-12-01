@@ -145,6 +145,8 @@ fn main() {
             ext_options,
             ext_set,
             save_hotkey,
+            set_processed,
+            set_style,
             undo_cancel,
             copy_result,
             open_accessibility,
@@ -675,6 +677,18 @@ async fn ext_set(
     }
     let _ = handle;
     Ok(core::extconfig::current())
+}
+
+/// Turns Processed Dictations on or off. Read per dictation, so the next one
+/// follows it without a relaunch.
+#[tauri::command]
+fn set_processed(on: bool, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
+    core::models::write_processed(&wisper.store, on)
+}
+
+#[tauri::command]
+fn set_style(style: String, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
+    core::models::write_style(&wisper.store, &style)
 }
 
 #[derive(serde::Deserialize)]
