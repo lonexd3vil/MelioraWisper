@@ -168,6 +168,7 @@ impl DictationManager {
         let this = Arc::clone(self);
         std::thread::spawn(move || {
             let result = this.recorder.start();
+            eprintln!("meliora-wisper: microphone open: {:?}", result);
             // Partial words only start after the microphone is really open:
             // asking for a decode of silence would burn an engine pass to show
             // nothing.
