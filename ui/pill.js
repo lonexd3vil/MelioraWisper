@@ -12,10 +12,12 @@ const card = document.getElementById("card");
 const tapeCanvas = document.getElementById("tape");
 const noticeText = document.getElementById("notice");
 const words = document.getElementById("words");
+const transcript = document.getElementById("transcript");
+const noticeBox = document.querySelector(".notice");
 
 const REST = { width: 68, height: 20 };
 const HOVER = { width: 212, height: 34 };
-const LIVE = { width: 300, height: 44 };
+const LIVE = { width: 360, height: 84 };
 const NOTICE = { width: 244, height: 56 };
 const NOTICE_MS = 2600;
 
@@ -40,12 +42,12 @@ const state = {
 // end and lit at the live one. While the words are polished the row gathers
 // into three dots, which is the whole of the "working" state.
 
-const COLUMNS = 22;
+const COLUMNS = 46;
 const SLICE_SECONDS = 0.045;
 const IDLE_AFTER = 1.1;
 const IDLE_SECONDS = 0.25;
 const COLLAPSE_SECONDS = 0.16;
-const SPRING = 0.3;
+const SPRING = 0.34;
 
 function column(level = 0, tone = 0.35) {
   return { level, aim: level, tone };
@@ -119,26 +121,39 @@ function drawTape(now) {
 
 function drawBars(ctx, width, height) {
   const middle = height / 2;
-  const maxBar = middle - 4;
-  const gap = 2;
-  const barWidth = Math.max(2, (width - (COLUMNS - 1) * gap) / COLUMNS);
+  const maxBar = middle - 3;
+  const gap = 2.2;
+  const barWidth = Math.max(1.8, (width - (COLUMNS - 1) * gap) / COLUMNS);
   // The row is slid by the fraction of a slice spent, so a reading arrives
   // continuously instead of every 45 ms.
   const travel = (tape.slice / SLICE_SECONDS) * (barWidth + gap);
   ctx.lineCap = "round";
 
+  // A hairline baseline the bars grow out of, so a quiet room still reads as
+  // an instrument and not as an empty box.
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = "rgb(143, 227, 198)";
+  ctx.fillRect(0, middle - 0.5, width, 1);
+
   for (let i = 0; i < COLUMNS; i += 1) {
     const x = i * (barWidth + gap) - travel;
     const loudness = rounded(i);
-    const half = Math.max(1.1, loudness * maxBar);
+    const half = Math.max(1, loudness * maxBar);
     const age = i / (COLUMNS - 1);
-    const glow = Math.max(0, (age - 0.72) / 0.28); // 0 old, 1 at the live edge
+    const live = Math.max(0, (age - 0.78) / 0.22); // 0 old, 1 at the live edge
 
-    ctx.globalAlpha = 0.32 + 0.68 * age;
-    ctx.fillStyle = barColor(tape.columns[i].tone);
-    if (glow > 0) {
-      ctx.shadowColor = "rgba(143, 227, 198, 0.45)";
-      ctx.shadowBlur = 7 * glow;
+    // Old audio fades into the left edge; the newest is fully lit.
+    const fade = Math.min(1, age * 3.2);
+    ctx.globalAlpha = (0.18 + 0.82 * age) * (0.4 + 0.6 * fade);
+    const gradient = ctx.createLinearGradient(0, middle - half, 0, middle + half);
+    const tone = tape.columns[i].tone;
+    gradient.addColorStop(0, barColor(Math.min(1, tone + 0.25)));
+    gradient.addColorStop(0.5, barColor(tone));
+    gradient.addColorStop(1, barColor(Math.min(1, tone + 0.25)));
+    ctx.fillStyle = gradient;
+    if (live > 0) {
+      ctx.shadowColor = "rgba(143, 227, 198, 0.55)";
+      ctx.shadowBlur = 9 * live;
     } else {
       ctx.shadowBlur = 0;
     }
@@ -146,24 +161,7 @@ function drawBars(ctx, width, height) {
     ctx.roundRect(x, middle - half, barWidth, half * 2, barWidth / 2);
     ctx.fill();
   }
-
-  // The contour mark: a peak leaves a line floating over the bars as they fall
-  // away from it, so the line travels with the sound instead of holding a bar
-  // in place.
   ctx.shadowBlur = 0;
-  let peak = 1;
-  for (let i = 2; i < COLUMNS - 1; i += 1) {
-    if (rounded(i) > rounded(peak)) peak = i;
-  }
-  const peakX = peak * (barWidth + gap) - travel + barWidth / 2;
-  const peakY = middle - Math.max(1.1, rounded(peak) * maxBar) - 3;
-  ctx.globalAlpha = 0.75;
-  ctx.strokeStyle = "rgba(143, 227, 198, 0.8)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(Math.max(2, peakX - barWidth * 1.6), peakY);
-  ctx.lineTo(Math.min(width - 2, peakX + barWidth * 1.6), peakY);
-  ctx.stroke();
   ctx.globalAlpha = 1;
 }
 
@@ -246,50 +244,38 @@ function shapeSize(shape) {
   if (shape === "hover") return HOVER;
   if (shape === "live") return LIVE;
   if (shape === "notice") {
-    // The card is fixed at the notice's minimum width so a shorter sentence
-    // does not jump the notch sideways; a longer one wraps and the card grows.
-    return NOTICE;
+    // The sentence wraps inside a fixed width (see .notice-text), so its
+    // height is known before the card has finished growing to it.
+    const lines = noticeText.offsetHeight || 0;
+    return { width: NOTICE.width, height: Math.max(NOTICE.height, lines + 22) };
   }
   return REST;
 }
 
 let applied = { width: 0, height: 0 };
+let shrinkTimer = 0;
 
 /// The window is the card, so a shape change resizes the native frame.
 ///
-/// Growing happens at once and the card animates inside the new frame;
-/// shrinking waits for the tween to finish, so the window is never a
-/// transparent band wider than the card for longer than the 200 ms it takes.
-function fitNow() {
-  const rect = card.getBoundingClientRect();
-  const width = Math.max(40, Math.round(rect.width));
-  const height = Math.max(18, Math.round(rect.height));
-  if (width === applied.width && height === applied.height) return;
-  applied = { width, height };
-  invoke("card", { width, height }).catch(() => {});
+/// The card's size is set from the shape, never read back from the card while
+/// it is tweening: measuring mid-animation is what used to hand the window a
+/// size in between and make the pill stutter. Growing resizes the window at
+/// once and the card animates inside it; shrinking waits for the tween to land
+/// so the window never cuts the card short.
+function applyWindow(target, growing) {
+  window.clearTimeout(shrinkTimer);
+  const apply = () => {
+    if (applied.width === target.width && applied.height === target.height) return;
+    applied = { width: target.width, height: target.height };
+    invoke("card", target).catch(() => {});
+  };
+  if (growing || applied.width === 0) apply();
+  else shrinkTimer = window.setTimeout(apply, 360);
 }
 
 function render() {
   const shape = wantedShape();
-  const changed = shape !== state.shape;
   state.shape = shape;
-
-  const target = shapeSize(shape);
-  const growing = target.width * target.height >= applied.width * applied.height;
-  if (changed && growing) {
-    applied = { width: target.width, height: target.height };
-    invoke("card", target).catch(() => {});
-  }
-
-  card.dataset.shape = shape;
-  card.dataset.words = words && words.textContent ? "on" : "off";
-  card.dataset.hover = state.hover ? "on" : "off";
-  card.dataset.ready = state.ready ? "on" : "off";
-  card.dataset.speech = state.speech ? "on" : "off";
-  card.dataset.handsFree = state.handsFree ? "on" : "off";
-  card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
-
-  if (shape === "live") ensureAnimation();
 
   if (state.notice) {
     noticeText.textContent = state.notice.text;
@@ -299,20 +285,20 @@ function render() {
       .setAttribute("d", state.notice.bad ? "M7 7l10 10M17 7L7 17" : "M6 12.6l4 4L18 7.6");
   }
 
-  // Measure after the browser has laid the new shape out: a notice's height
-  // depends on its text and the user's text size.
-  requestAnimationFrame(() => {
-    if (state.shape !== "notice" && state.shape !== "live") return;
-    fitNow();
-  });
+  const target = shapeSize(shape);
+  const growing = target.width >= applied.width && target.height >= applied.height;
+  applyWindow(target, growing);
 
-  if (!growing || changed) {
-    // Shrinking: let the 200 ms tween land before the frame follows it.
-    window.clearTimeout(render.shrink);
-    render.shrink = window.setTimeout(() => {
-      if (wantedShape() === state.shape) fitNow();
-    }, 220);
-  }
+  card.style.setProperty("--w", `${target.width}px`);
+  card.style.setProperty("--h", `${target.height}px`);
+  card.dataset.shape = shape;
+  card.dataset.hover = state.hover ? "on" : "off";
+  card.dataset.ready = state.ready ? "on" : "off";
+  card.dataset.speech = state.speech ? "on" : "off";
+  card.dataset.handsFree = state.handsFree ? "on" : "off";
+  card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
+
+  if (shape === "live") ensureAnimation();
 }
 
 function showNotice(text, bad) {
@@ -450,9 +436,21 @@ function short(text) {
 }
 
 listen("wisper://event", (e) => onEvent(e.payload));
+// Entering opens the pill at once. Leaving waits a beat: the window resizes
+// under the pointer as the pill opens and closes, and a pointer resting on the
+// edge would otherwise flip the pill open and shut as it does.
+let hoverLeave = 0;
 listen("wisper://hover", (e) => {
-  state.hover = !!e.payload;
-  render();
+  window.clearTimeout(hoverLeave);
+  if (e.payload) {
+    state.hover = true;
+    render();
+  } else {
+    hoverLeave = window.setTimeout(() => {
+      state.hover = false;
+      render();
+    }, 180);
+  }
 });
 listen("wisper://notice", (e) => showNotice(e.payload.text, !!e.payload.bad));
 
@@ -466,16 +464,12 @@ invoke("ready")
   })
   .catch(() => render());
 
-/// The interim line, cut at the front: the newest words are the ones you can
-/// read, and the card never jumps because the row keeps its width.
-///
-/// The row is right-to-left so the ellipsis lands at the start; the words are
-/// wrapped in a first-strong isolate so they still read left to right. Without
-/// it, a sentence's closing full stop was drawn in front of its first word.
+/// What was heard so far, as it is heard. The box keeps the newest two lines
+/// (see .transcript), so this only has to hand over the whole sentence.
 function setWords(text) {
-  const value = String(text ?? "").trim();
-  words.textContent = value ? `\u2068${value}\u2069` : "";
-  card.dataset.words = value ? "on" : "off";
+  const value = String(text ?? "").replace(/\s+/g, " ").trim();
+  words.textContent = value;
+  transcript.dataset.empty = value ? "off" : "on";
 }
 
 /// The chord's press is answered by the card, not by the desktop: the mic takes
