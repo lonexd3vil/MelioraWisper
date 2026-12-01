@@ -398,20 +398,25 @@ function showOverlay(kind, data, stay) {
     document.getElementById("result-scroll").scrollTop = 0;
   }
   restartRings();
+  armOverlay(stay + 120);
   render();
 }
 
 function clearOverlay() {
+  window.clearTimeout(overlayTimer);
   if (!state.overlay) return;
   state.overlay = null;
   render();
 }
 
-card.addEventListener("animationend", (event) => {
-  if (event.animationName === "ring-run" || event.animationName === "undo-run") {
-    clearOverlay();
-  }
-});
+// The card leaves on a timer of its own, not on the end of the ring's CSS
+// animation: an animation that is paused, or never finishes because the page
+// was hidden, left the card on screen for good.
+let overlayTimer = 0;
+function armOverlay(ms) {
+  window.clearTimeout(overlayTimer);
+  overlayTimer = window.setTimeout(clearOverlay, ms);
+}
 
 /// Which microphone is open: a pill that rises out of the card, stays a moment
 /// and settles back.
@@ -611,7 +616,10 @@ listen("wisper://event", (e) => onEvent(e.payload));
 let hoverLeave = 0;
 listen("wisper://hover", (e) => {
   window.clearTimeout(hoverLeave);
-  if (!e.payload && pointerInside) return;
+  // The page's own sign of a pointer counts only while it is fresh: a pointer
+  // that left without a leave event must not keep the pill open for good. The
+  // native poll is the one that says the pointer is gone.
+  if (!e.payload && performance.now() - lastMoveAt < 200) return;
   if (e.payload) {
     state.hover = true;
     render();
@@ -701,6 +709,8 @@ resultCopy.addEventListener("click", () => {
     .then(() => {
       resultCopy.textContent = "Copied";
       resultCopy.classList.add("is-done");
+      // Done: the card has nothing more to say, so it goes shortly after.
+      armOverlay(1300);
     })
     .catch(() => {});
 });
@@ -715,10 +725,9 @@ document.getElementById("undo-button").addEventListener("click", () => {
 // pointer that has not entered the window yet; once it has, the page knows
 // better than a poll that runs while the window is resizing under it, and it
 // keeps the pill open while the pointer is on any part of it, focused or not.
-let pointerInside = false;
+let lastMoveAt = 0;
 document.addEventListener("mousemove", () => {
-  if (pointerInside && state.hover) return;
-  pointerInside = true;
+  lastMoveAt = performance.now();
   window.clearTimeout(hoverLeave);
   if (!state.hover) {
     state.hover = true;
@@ -726,7 +735,7 @@ document.addEventListener("mousemove", () => {
   }
 });
 document.documentElement.addEventListener("mouseleave", () => {
-  pointerInside = false;
+  lastMoveAt = 0;
 });
 
 render();
