@@ -471,14 +471,28 @@ impl DictationManager {
                 return;
             }
             let mut last_frames = 0usize;
-            let mut passes = 0usize;
+            // The pace follows the engine: a transcriber that answers in a
+            // tenth of a second is asked every 700 ms and the words stream in
+            // as they are spoken; a slow one is asked every two decode times,
+            // so passes never queue up behind each other.
+            let mut interval = PARTIAL_INTERVAL_MIN;
+            let mut recent: std::collections::VecDeque<Instant> = Default::default();
             loop {
-                std::thread::sleep(PARTIAL_INTERVAL);
+                std::thread::sleep(interval);
                 if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
                     return;
                 }
-                if passes >= PARTIAL_BUDGET {
-                    return;
+                // Stay well inside the desktop's minute, which the phrases and
+                // the final transcription share.
+                let now = Instant::now();
+                while recent
+                    .front()
+                    .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
+                {
+                    recent.pop_front();
+                }
+                if recent.len() >= PARTIALS_PER_MINUTE {
+                    continue;
                 }
                 let frames = this.recorder.frames();
                 // Less than a fifth of a second of new audio would re-decode
@@ -487,7 +501,7 @@ impl DictationManager {
                     continue;
                 }
                 last_frames = frames;
-                passes += 1;
+                recent.push_back(Instant::now());
                 // Only the open phrase: what is before the boundary is already
                 // committed text, and decoding it again would spend the
                 // desktop's minute on words the pill already shows.
@@ -498,7 +512,10 @@ impl DictationManager {
                     return;
                 };
                 let model = (!selected.trim().is_empty()).then_some(selected.as_str());
-                match bridge.live_transcribe(&wav, model) {
+                let asked = Instant::now();
+                let answer = bridge.live_transcribe(&wav, model);
+                interval = (asked.elapsed() * 2).clamp(PARTIAL_INTERVAL_MIN, PARTIAL_INTERVAL);
+                match answer {
                     Ok(text) if !text.trim().is_empty() => {
                         if this.is_current(generation) {
                             let running = this
@@ -511,6 +528,11 @@ impl DictationManager {
                     // Partials are best-effort: the batch pass still runs on
                     // release and reports its own failure if there is one.
                     Err(error) => {
+                        // A full minute is a pause, not the end of the preview.
+                        if error.retryable() {
+                            interval = Duration::from_secs(5);
+                            continue;
+                        }
                         eprintln!("meliora-wisper: live partial stopped: {error}");
                         return;
                     }
@@ -858,13 +880,15 @@ impl Worker {
 /// moving without starving the calls that produce the transcript.
 const PARTIAL_INTERVAL: Duration = Duration::from_millis(3_000);
 
+/// The quickest a live pass is repeated, for an engine that answers at once.
+const PARTIAL_INTERVAL_MIN: Duration = Duration::from_millis(700);
+
+/// Live passes allowed in any minute, leaving room for the phrases and the
+/// final transcription inside the desktop's budget.
+const PARTIALS_PER_MINUTE: usize = 60;
+
 /// How often the pill's own meter frame is emitted while a turn is live.
 const LEVELS_INTERVAL: Duration = Duration::from_millis(16);
-
-/// Partials per turn. A very long take stops asking here rather than draining
-/// the minute's allowance, because a failed batch call loses the dictation
-/// while a missing partial loses a preview.
-const PARTIAL_BUDGET: usize = 20;
 
 /// Whether [selected] can answer a live pass right now.
 ///
@@ -877,9 +901,16 @@ pub fn partials_supported(models: &[crate::core::models::SttModel], selected: &s
     if selected.is_empty() {
         return !models.is_empty();
     }
+    // A Whisper size (`whisper-cpp-small`) is the whisper.cpp engine at that
+    // size: the catalog lists the engine, so the size is asked about as it.
+    let engine = if selected.starts_with("whisper-cpp-") {
+        "whisper-cpp"
+    } else {
+        selected
+    };
     models
         .iter()
-        .any(|model| model.id == selected && model.available)
+        .any(|model| model.id == engine && model.available)
 }
 
 /// A desktop that serves our call while its own health says refused is the
@@ -1072,6 +1103,20 @@ mod tests {
         let _second = manager.next_generation();
         manager.mark_done(first);
         assert_eq!(manager.phase(), TurnPhase::Polishing);
+    }
+
+    #[test]
+    fn a_whisper_size_is_asked_about_as_the_whisper_engine() {
+        let models = vec![crate::core::models::SttModel {
+            id: "whisper-cpp".into(),
+            label: "Whisper.cpp".into(),
+            available: true,
+            state: "ready".into(),
+            progress: 1.0,
+            detail: String::new(),
+        }];
+        assert!(partials_supported(&models, "whisper-cpp-small"));
+        assert!(!partials_supported(&models, "parakeet-ultra"));
     }
 
     #[test]
