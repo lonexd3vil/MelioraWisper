@@ -45,12 +45,3 @@ body {
   color: var(--ink);
   overflow: hidden;
 }
-
-/* The card's size is animated by the page, not the window: the window is
- * resized once per shape, so a tween never fights the compositor. */
-.card {
-  transition:
-    width 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
