@@ -932,15 +932,26 @@ impl Worker {
         let pairs = dict.pairs();
         let deterministic = apply_dictionary(&raw, &pairs);
 
-        let settings = load_app_style(&self.store, &app);
-        let system = polish_system(&dictionary_hint(&pairs, 40), &app, &settings);
+        // Processed Dictations: the assistant rewrites the whole dictation in
+        // the chosen voice, and always runs, whatever the formatting toggle says.
+        let processed = crate::core::models::read_processed(&self.store);
+        let system = if processed {
+            let style = crate::core::polish::DictationStyle::parse(
+                &crate::core::models::read_style(&self.store),
+            )
+            .unwrap_or(crate::core::polish::DictationStyle::Formal);
+            crate::core::polish::processed_system(&dictionary_hint(&pairs, 40), &app, style)
+        } else {
+            let settings = load_app_style(&self.store, &app);
+            polish_system(&dictionary_hint(&pairs, 40), &app, &settings)
+        };
 
         let id = format!("wisper-{generation}");
         // The bool travels with the text: a deterministic fallback still
         // inserts, but the pill must say it was not the Brain that cleaned it.
         // Formatting is the person's toggle: off means the raw words go in as
         // spoken and no Brain pass runs at all.
-        let format = crate::core::models::read_format_transcripts(&self.store);
+        let format = processed || crate::core::models::read_format_transcripts(&self.store);
         let polishing = Instant::now();
         let (polished, fallback) = if format {
             match Bridge::connect(&self.data_root) {
@@ -996,7 +1007,7 @@ impl Worker {
         // change reaches the next dictation without a relaunch. Off means the
         // words go in as spoken; on means the cleaned copy is shaped for
         // insertion.
-        let format = crate::core::models::read_format_transcripts(&self.store);
+        let format = processed || crate::core::models::read_format_transcripts(&self.store);
         let insertion = crate::core::inserter::insertion_text(format, &raw, &polished);
         let polish = polishing.elapsed();
         match plan_insert(&raw, &insertion, &snippets) {
