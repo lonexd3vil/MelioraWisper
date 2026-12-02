@@ -241,10 +241,15 @@ pub fn processed_system(dictionary_hint: &str, app: &str, style: DictationStyle)
     let mut out = format!("{ASSISTANT_SYSTEM} {}", style.prompt());
     let hint = dictionary_hint.trim();
     if !hint.is_empty() {
-        out.push_str(&format!(" Exact spellings the speaker uses: {hint}."));
+        out.push_str(&format!(" {VOCABULARY_RULE} {hint}."));
     }
     out
 }
+
+/// How the model is told to use the speaker's vocabulary. A bare "exact
+/// spellings" line left a mis-hearing alone: the model cannot know "Melura"
+/// was meant to be "Meliora" unless it is told that sound-alikes are the point.
+const VOCABULARY_RULE: &str = "The speaker's own vocabulary follows. Always write these exactly as given, and whenever a word in the dictation sounds like one of them or looks like a mis-hearing of it, replace it with that term:";
 
 /// Per-app tone appended to the polish instruction.
 pub fn style_line(app: &str, style: &str) -> String {
@@ -265,7 +270,7 @@ pub fn polish_system(dictionary_hint: &str, app: &str, style: &str) -> String {
     let mut out = POLISH_SYSTEM.to_string();
     let hint = dictionary_hint.trim();
     if !hint.is_empty() {
-        out.push_str(&format!(" Exact spellings the speaker uses: {hint}."));
+        out.push_str(&format!(" {VOCABULARY_RULE} {hint}."));
     }
     let line = style_line(app, style);
     if !line.is_empty() {
@@ -310,6 +315,69 @@ pub fn apply_dictionary(text: &str, dictionary: &[(String, String)]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Fix mis-hearings of the speaker's own words.
+///
+/// A speech engine writes "Melura" for "Meliora", and an exact-match dictionary
+/// never sees it. A word is replaced by a term when it is a near miss of it: a
+/// couple of letters off, or the same consonants in the same order (the way a
+/// mis-heard name usually differs, in its vowels). Short words are left alone,
+/// and so is anything that already is a term.
+pub fn apply_vocabulary(text: &str, terms: &[String]) -> String {
+    let terms: Vec<(String, &String)> = terms
+        .iter()
+        .filter(|term| !term.trim().is_empty() && !term.contains(char::is_whitespace))
+        .map(|term| (normalize_word(term), term))
+        .collect();
+    if terms.is_empty() || text.is_empty() {
+        return text.to_string();
+    }
+    text.split_whitespace()
+        .map(|token| {
+            let (lead, core, trail) = split_affixes(token);
+            let key = normalize_word(&core);
+            if key.chars().count() < 5 || terms.iter().any(|(norm, _)| *norm == key) {
+                return token.to_string();
+            }
+            match terms.iter().find(|(norm, _)| near_miss(&key, norm)) {
+                Some((_, term)) => format!("{lead}{}{trail}", match_case(&core, term)),
+                None => token.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn near_miss(word: &str, term: &str) -> bool {
+    let (w, t): (Vec<char>, Vec<char>) = (word.chars().collect(), term.chars().collect());
+    if w.first() != t.first() || t.len() < 5 {
+        return false;
+    }
+    let distance = edit_distance(&w, &t);
+    let limit = if t.len() >= 7 { 2 } else { 1 };
+    if distance <= limit {
+        return true;
+    }
+    // The same consonants in the same order: "Melura" for "Meliora".
+    let skeleton = |letters: &[char]| -> String {
+        letters.iter().filter(|c| !"aeiouy".contains(**c)).collect()
+    };
+    t.len() >= 7 && distance <= 3 && skeleton(&w) == skeleton(&t) && skeleton(&t).len() >= 3
+}
+
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1).min(row[j] + 1).min(diagonal + usize::from(ca != cb));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
 }
 
 fn split_affixes(token: &str) -> (String, String, String) {
@@ -415,6 +483,30 @@ mod tests {
             assert_eq!(DictationStyle::parse(style.id()), Some(style));
         }
         assert_eq!(DictationStyle::parse("nope"), None);
+    }
+
+    #[test]
+    fn a_misheard_word_becomes_the_term_the_speaker_added() {
+        let terms = vec!["Meliora".to_string(), "Wispr".to_string()];
+        assert_eq!(
+            apply_vocabulary("the Melura Desktop release", &terms),
+            "the Meliora Desktop release"
+        );
+        assert_eq!(apply_vocabulary("melura,", &terms), "meliora,".replace("meliora", "Meliora"));
+        assert_eq!(apply_vocabulary("Meliora stays", &terms), "Meliora stays");
+    }
+
+    #[test]
+    fn ordinary_words_are_not_pulled_toward_a_term() {
+        let terms = vec!["Meliora".to_string(), "Liora".to_string()];
+        let text = "the miller said memorial, liar, and later";
+        assert_eq!(apply_vocabulary(text, &terms), text);
+    }
+
+    #[test]
+    fn the_prompt_tells_the_model_to_fix_sound_alikes() {
+        let system = polish_system("Meliora", "Mail", "formal");
+        assert!(system.contains("sounds like one of them"));
     }
 
     #[test]
