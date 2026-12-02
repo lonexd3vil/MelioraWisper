@@ -33,7 +33,6 @@ function render(next) {
 
   $("version").textContent = next.version ? `v${next.version}` : "";
   $("status").textContent = next.status || "Waiting for Meliora…";
-  $("desktop-status").textContent = next.status || "Waiting for Meliora…";
   const dot = $("status-dot");
   dot.className = "dot";
   if (next.statusBad) dot.classList.add("bad");
@@ -43,6 +42,11 @@ function render(next) {
   // what fn does, and to whether the system lets this app hear it.
   renderProcessed(next);
   renderInputs(next.inputs || []);
+  $("stat-dictations").textContent = String(next.dictations || 0);
+  $("stat-words").textContent = String(next.words || 0);
+  $("stat-average").textContent = String(
+    next.dictations ? Math.round(next.words / next.dictations) : 0,
+  );
   $("fn-block").hidden = !next.fnKey;
   $("chord-block").hidden = Boolean(next.fnKey);
   $("fn-trust").hidden = !next.fnKey || next.fnTrusted;
@@ -207,7 +211,7 @@ function showTab(name) {
       ? "What was pasted, where, and when."
       : name === "ai"
         ? "How your voice becomes text, and what polishes it."
-        : "Shortcuts, insertion and what has been pasted.";
+        : "Your microphone, your key, and how much you have dictated.";
   if (name === "ai") loadAi();
   // Re-read on every visit: a paste that landed while another tab was showing
   // must be in the list the moment History is opened.
