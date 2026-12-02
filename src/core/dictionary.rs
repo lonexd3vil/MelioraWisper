@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::restrict_file;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Dictionary {
     #[serde(default)]
     pub words: Vec<String>,
@@ -20,7 +20,7 @@ pub struct Dictionary {
     pub corrections: Vec<Correction>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Correction {
     pub from: String,
     pub to: String,
@@ -53,6 +53,42 @@ impl Dictionary {
         }
     }
 
+    /// Adds a word to spell right, or a correction when [from] is given. A
+    /// duplicate is ignored rather than listed twice.
+    pub fn add(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let (from, to) = (from.trim(), to.trim());
+        if to.is_empty() {
+            return Err("Type the word first.".into());
+        }
+        if from.is_empty() {
+            if !self.words.iter().any(|word| word.eq_ignore_ascii_case(to)) {
+                self.words.push(to.to_string());
+            }
+        } else if !self
+            .corrections
+            .iter()
+            .any(|c| c.from.eq_ignore_ascii_case(from))
+        {
+            self.corrections.push(Correction {
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn remove_word(&mut self, index: usize) {
+        if index < self.words.len() {
+            self.words.remove(index);
+        }
+    }
+
+    pub fn remove_correction(&mut self, index: usize) {
+        if index < self.corrections.len() {
+            self.corrections.remove(index);
+        }
+    }
+
     /// Every pair the polisher applies: explicit corrections plus each plain
     /// word mapped to itself (so the Brain hint carries the spelling).
     pub fn pairs(&self) -> Vec<(String, String)> {
@@ -82,6 +118,21 @@ mod tests {
         let dict = Dictionary::load(dir.path());
         assert!(dict.words.is_empty());
         assert!(dict.corrections.is_empty());
+    }
+
+    #[test]
+    fn a_word_and_a_correction_are_added_once() {
+        let mut dict = Dictionary::default();
+        dict.add("", "Meliora").unwrap();
+        dict.add("", "meliora").unwrap();
+        dict.add("btw", "by the way").unwrap();
+        dict.add("BTW", "by the way").unwrap();
+        assert_eq!(dict.words, ["Meliora"]);
+        assert_eq!(dict.corrections.len(), 1);
+        assert!(dict.add("x", "  ").is_err());
+        dict.remove_word(0);
+        dict.remove_correction(0);
+        assert!(dict.words.is_empty() && dict.corrections.is_empty());
     }
 
     #[test]
