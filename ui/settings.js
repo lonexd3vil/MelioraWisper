@@ -1,10 +1,10 @@
-// Settings and History: one window, two tabs, drawn from a snapshot.
+// Settings: one window, six sections, drawn from a snapshot.
 //
 // The page owns no state that matters. It asks Rust for a snapshot and writes
-// every change back through a command that answers with the next snapshot, so
-// a list can never disagree with the file on disk. Strings arriving from Rust
-// (history text, app names, the desktop's sentence) are written with
-// textContent — this page never builds markup out of dictation.
+// every change back through a command, then asks again, so a list can never
+// disagree with the file on disk. Strings arriving from Rust (history text, app
+// names, the desktop's sentence) are written with textContent — this page never
+// builds markup out of dictation.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -12,21 +12,40 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
 const panes = {
-  general: $("pane-general"),
-  ai: $("pane-ai"),
-  history: $("pane-history"),
+  home: $("pane-home"),
+  insights: $("pane-insights"),
+  dictionary: $("pane-dictionary"),
+  snippets: $("pane-snippets"),
+  style: $("pane-style"),
+  settings: $("pane-settings"),
 };
+const TITLES = {
+  home: ["Home", "What you have dictated, newest first."],
+  insights: ["Insights", "How fast you speak next to how fast you type."],
+  dictionary: ["Dictionary", "Names and terms, spelled your way."],
+  snippets: ["Snippets", "Say a word, paste the text."],
+  style: ["Style", "How your words are written in each kind of app."],
+  settings: ["Settings", "Your microphone, your key, and where speech and clean-up come from."],
+};
+/// Older ways in (the pill, the menu) name the sections they used to have.
+const ALIASES = { general: "settings", ai: "settings", history: "home" };
 const tabs = Array.from(document.querySelectorAll(".tab"));
 const chords = Array.from(document.querySelectorAll(".chord"));
-const dictation = $("dictation");
-const clipboard = $("clipboard");
 
 let snapshot = null;
-let tab = "general";
+let tab = "home";
 /// Which chord row is waiting for a keystroke, or null.
 let capturing = null;
+let styleCategory = "personal";
 
 // ---- rendering ------------------------------------------------------------
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function render(next) {
   snapshot = next;
@@ -38,11 +57,16 @@ function render(next) {
   if (next.statusBad) dot.classList.add("bad");
   else if (next.status === "Ready") dot.classList.add("ready");
 
+  renderHome(next);
+  renderInsights(next);
+  renderDictionary(next);
+  renderSnippets(next);
+  renderStyle(next);
+  renderInputs(next.inputs || []);
+  renderCloud(next);
+
   // On a Mac the key is fn and is not a setting: the chord rows give way to
   // what fn does, and to whether the system lets this app hear it.
-  renderProcessed(next);
-  renderInputs(next.inputs || []);
-  renderInsights(next);
   $("fn-block").hidden = !next.fnKey;
   $("chord-block").hidden = Boolean(next.fnKey);
   $("fn-trust").hidden = !next.fnKey || next.fnTrusted;
@@ -61,55 +85,49 @@ function render(next) {
       : hotkey.label;
     row.querySelector("[data-action]").textContent = "Change";
   });
-
-  $("dictation-count").textContent = next.history.length
-    ? `· ${next.history.length}`
-    : "";
-  dictation.replaceChildren(
-    ...(next.history.length
-      ? next.history.map((row) => {
-          const li = document.createElement("li");
-          const meta = document.createElement("span");
-          meta.className = "meta";
-          meta.textContent = `${row.at} · ${row.app}`;
-          meta.title = `${row.at} · ${row.app}`;
-          const text = document.createElement("span");
-          text.className = "text";
-          text.textContent = row.text;
-          text.title = row.text;
-          li.append(meta, text);
-          return li;
-        })
-      : [emptyRow("Nothing pasted yet.")]),
-  );
-
-  $("clipboard-count").textContent = next.clipboard.length
-    ? `· ${next.clipboard.length}`
-    : "";
-  clipboard.replaceChildren(
-    ...(next.clipboard.length
-      ? next.clipboard.map((row) => {
-          const li = document.createElement("li");
-          const text = document.createElement("span");
-          text.className = "text";
-          text.textContent = row.preview;
-          text.title = row.text;
-          const copy = document.createElement("button");
-          copy.className = "copy";
-          copy.textContent = "Copy";
-          copy.addEventListener("click", () => copyRow(row.index, copy));
-          li.append(text, copy);
-          return li;
-        })
-      : [emptyRow("The clipboard is empty.")]),
-  );
 }
 
-function emptyRow(sentence) {
-  const li = document.createElement("li");
-  li.className = "empty";
-  li.textContent = sentence;
-  return li;
+/// Home: the dictations, grouped under their day.
+function renderHome(next) {
+  const list = $("dictation");
+  if (!next.history.length) {
+    list.replaceChildren(el("div", "empty", "Nothing dictated yet. Hold fn and speak."));
+    return;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const nodes = [];
+  let day = "";
+  for (const [index, row] of next.history.entries()) {
+    const [date, time] = String(row.at).split(" ");
+    if (date !== day) {
+      day = date;
+      nodes.push(el("div", "day", date === today ? "Today" : date === yesterday ? "Yesterday" : date));
+    }
+    const item = el("div", "item");
+    const what = el("span", "what", row.text);
+    what.title = row.text;
+    const copy = el("button", "act", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", () => copyText(row.text, copy));
+    item.append(el("span", "when", time || ""), what, el("span", "tag", row.app || ""), copy);
+    nodes.push(item);
+    void index;
+  }
+  list.replaceChildren(...nodes);
+}
+
+function copyText(text, button) {
+  invoke("copy_result", { text })
+    .then(() => {
+      button.textContent = "Copied";
+      button.classList.add("done");
+      setTimeout(() => {
+        button.textContent = "Copy";
+        button.classList.remove("done");
+      }, 1400);
+    })
+    .catch(() => {});
 }
 
 // Re-reads the settings, at most a few times a second. The snapshot reads the
@@ -131,80 +149,195 @@ function refresh() {
   }, wait);
 }
 
-function renderProcessed(next) {
-  const box = $("processed");
-  if (document.activeElement !== box) box.checked = Boolean(next.processed);
-  $("style-row").hidden = !next.processed;
-  const select = $("style");
-  if (select.options.length !== next.styles.length) {
-    select.replaceChildren(...next.styles.map((s) => option(s.id, s.label)));
-  }
-  if (document.activeElement !== select) select.value = next.style;
-  const current = next.styles.find((s) => s.id === next.style);
-  $("style-detail").textContent = current ? current.detail : "";
+function option(value, label, disabled = false) {
+  const element = document.createElement("option");
+  element.value = value;
+  element.textContent = label;
+  element.disabled = disabled;
+  return element;
 }
 
-// Speaking speed against typing speed, and today's summary. The summary is
-// written by the polish model, so it is asked for when the page is opened and
-// today has words in it, and kept until another dictation makes it stale.
-let summaryAsked = "";
+// ---- insights: the speaking speed ------------------------------------------
+
 function renderInsights(next) {
   const i = next.insights;
   if (!i) return;
-  $("stat-speaking").textContent = i.speakingWpm ? String(i.speakingWpm) : "–";
   if (document.activeElement !== $("typing")) $("typing").value = String(i.typingWpm);
-  $("stat-typing").textContent = String(i.typingWpm);
-  $("stat-speedup").textContent = i.speedup ? i.speedup.toFixed(1) : "–";
-  $("stat-speedup-label").textContent = i.measured
-    ? `Faster by voice · ${i.measured} dictation${i.measured === 1 ? "" : "s"}`
-    : "Dictate to measure";
-  const meta = [];
-  if (i.today) meta.push(`${i.today} dictation${i.today === 1 ? "" : "s"}`);
-  if (i.peak) meta.push(`busiest ${i.peak}`);
-  $("today-meta").textContent = meta.join(" · ");
-  const fresh = next.summary && next.summary.date === i.date && next.summary.count === i.today;
-  if (!i.today) {
-    $("summary-text").textContent = "Nothing dictated today yet.";
-    $("summary-refresh").hidden = true;
+  $("stat-speaking").textContent = i.speakingWpm ? String(i.speakingWpm) : "–";
+  // The arc fills to 3× typing speed, which is about where fast talkers sit.
+  const fill = i.speakingWpm ? Math.min(100, (i.speakingWpm / (i.typingWpm * 3)) * 100) : 0;
+  $("gauge-fill").setAttribute("stroke-dasharray", `${fill} 100`);
+  if (!i.speakingWpm) {
+    $("stat-headline").textContent = "Dictate to see your speed";
     return;
   }
-  $("summary-refresh").hidden = false;
-  if (next.summary && next.summary.text && next.summary.date === i.date) {
-    $("summary-text").textContent = next.summary.text;
-  }
-  if (!fresh) requestSummary(false, i.date + ":" + i.today);
+  $("stat-headline").textContent = `${i.speedup.toFixed(1)}× faster than typing`;
+  $("stat-detail").textContent =
+    `You speak ${i.speakingWpm} words a minute and type ${i.typingWpm}, over ${i.measured} ` +
+    `dictation${i.measured === 1 ? "" : "s"}. Measured on the raw transcript, before any rewriting.`;
 }
-
-function requestSummary(force, key) {
-  if (!force && summaryAsked === key) return;
-  summaryAsked = key || summaryAsked;
-  $("summary-refresh").disabled = true;
-  if (!$("summary-text").dataset.has) $("summary-text").textContent = "Reading today…";
-  invoke("daily_summary", { refresh: Boolean(force) })
-    .then((summary) => {
-      if (summary && summary.text) {
-        $("summary-text").textContent = summary.text;
-        $("summary-text").dataset.has = "1";
-      }
-    })
-    .catch((error) => {
-      $("summary-text").textContent = String(error);
-    })
-    .finally(() => {
-      $("summary-refresh").disabled = false;
-    });
-}
-
-$("summary-refresh").addEventListener("click", () => requestSummary(true));
 
 $("typing").addEventListener("change", (event) => {
   invoke("set_typing_wpm", { wpm: Number(event.target.value) })
     .then(refresh)
-    .catch((error) => {
-      $("today-meta").textContent = String(error);
-      refresh();
-    });
+    .catch(() => refresh());
 });
+
+// ---- dictionary ----------------------------------------------------------------
+
+function renderDictionary(next) {
+  const dict = next.dictionary || { words: [], corrections: [] };
+  const rows = [];
+  dict.corrections.forEach((c, index) => {
+    const what = el("span", "what");
+    what.append(c.from, el("span", "arrow", "→"), c.to);
+    rows.push(listItem(what, "", "Remove", () => removeEntry("correction", index)));
+  });
+  dict.words.forEach((word, index) => {
+    rows.push(listItem(el("span", "what", word), "", "Remove", () => removeEntry("word", index)));
+  });
+  $("dict-list").replaceChildren(
+    ...(rows.length ? rows : [el("div", "empty", "No words yet. Add a name, a product, a term.")]),
+  );
+}
+
+function listItem(what, tag, actionLabel, action) {
+  const item = el("div", "item");
+  const button = el("button", "act", actionLabel);
+  button.type = "button";
+  button.addEventListener("click", action);
+  item.append(what, el("span", "tag", tag), button);
+  return item;
+}
+
+function removeEntry(kind, index) {
+  invoke("dictionary_remove", { kind, index }).then(refresh).catch(() => {});
+}
+
+function addEntry() {
+  const from = $("dict-from").value.trim();
+  const to = $("dict-to").value.trim();
+  invoke("dictionary_add", { from: from || null, to })
+    .then(() => {
+      $("dict-from").value = "";
+      $("dict-to").value = "";
+      $("dict-note").classList.remove("bad");
+      refresh();
+    })
+    .catch((error) => {
+      $("dict-note").textContent = String(error);
+      $("dict-note").classList.add("bad");
+    });
+}
+$("dict-add").addEventListener("click", addEntry);
+for (const id of ["dict-from", "dict-to"]) {
+  $(id).addEventListener("keydown", (event) => {
+    if (event.key === "Enter") addEntry();
+  });
+}
+
+// ---- snippets ------------------------------------------------------------------
+
+function renderSnippets(next) {
+  const rows = (next.snippets || []).map((snippet, index) => {
+    const what = el("span", "what");
+    what.append(snippet.trigger, el("span", "arrow", "→"), snippet.body);
+    return listItem(what, "", "Remove", () =>
+      invoke("snippet_remove", { index }).then(refresh).catch(() => {}),
+    );
+  });
+  $("snip-list").replaceChildren(
+    ...(rows.length ? rows : [el("div", "empty", "No snippets yet. Save an email, a link, a reply.")]),
+  );
+}
+
+function addSnippet() {
+  invoke("snippet_add", { trigger: $("snip-trigger").value, body: $("snip-body").value })
+    .then(() => {
+      $("snip-trigger").value = "";
+      $("snip-body").value = "";
+      $("snip-note").classList.remove("bad");
+      refresh();
+    })
+    .catch((error) => {
+      $("snip-note").textContent = String(error);
+      $("snip-note").classList.add("bad");
+    });
+}
+$("snip-add").addEventListener("click", addSnippet);
+for (const id of ["snip-trigger", "snip-body"]) {
+  $(id).addEventListener("keydown", (event) => {
+    if (event.key === "Enter") addSnippet();
+  });
+}
+
+// ---- style -------------------------------------------------------------------------
+
+const SAMPLES = {
+  formal: "Hey, are you free for lunch tomorrow? Let’s do 12 if that works for you.",
+  casual: "Hey are you free for lunch tomorrow? Let’s do 12 if that works for you",
+  "very-casual": "hey are you free for lunch tomorrow? let’s do 12 if that works for you",
+  excited: "Hey, are you free for lunch tomorrow? Let’s do 12 — that would be great!",
+};
+const BANNERS = {
+  personal: ["This style applies in personal messages", "WhatsApp, Messages, Telegram, Discord and the like."],
+  work: ["This style applies in work messages", "Slack, Teams and the like."],
+  email: ["This style applies in email", "Mail, Outlook, Gmail and the like."],
+  other: ["This style applies everywhere else", "Documents, notes, browsers and any other app."],
+};
+
+function renderStyle(next) {
+  const box = $("processed");
+  if (document.activeElement !== box) box.checked = Boolean(next.processed);
+  const categories = next.categories || [];
+  if (!categories.find((c) => c.id === styleCategory)) styleCategory = "personal";
+  $("style-tabs").replaceChildren(
+    ...categories.map((category) => {
+      const button = el("button", "subtab" + (category.id === styleCategory ? " is-on" : ""), category.label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        styleCategory = category.id;
+        renderStyle(snapshot);
+      });
+      return button;
+    }),
+  );
+  const current = categories.find((c) => c.id === styleCategory);
+  if (!current) return;
+  const [title, detail] = BANNERS[current.id] || ["", ""];
+  const banner = $("style-banner");
+  banner.replaceChildren(el("strong", "", title), el("span", "", detail));
+  $("style-cards").replaceChildren(
+    ...(next.styles || []).map((style) => {
+      const offered = current.offered.includes(style.id);
+      const card = el(
+        "button",
+        "card-style" + (style.id === current.style ? " is-on" : "") + (offered ? "" : " is-off"),
+      );
+      card.type = "button";
+      card.disabled = !offered;
+      card.append(
+        el("span", "name", style.label),
+        el("span", "how", style.detail),
+        el("span", "sample", SAMPLES[style.id] || ""),
+      );
+      card.addEventListener("click", () => {
+        invoke("set_category_style", { category: current.id, style: style.id })
+          .then(refresh)
+          .catch(() => {});
+      });
+      return card;
+    }),
+  );
+}
+
+$("processed").addEventListener("change", (event) => {
+  invoke("set_processed", { on: event.target.checked })
+    .then(refresh)
+    .catch(() => {});
+});
+
+// ---- microphone ------------------------------------------------------------------
 
 // The microphone picker is the system's input: choosing sets it, and the list
 // is re-read while the window is open, so a change made in Sound settings (or
@@ -236,24 +369,99 @@ $("input").addEventListener("change", (event) => {
 });
 
 window.setInterval(() => {
-  if (!document.hidden && tab === "general") refresh();
+  if (!document.hidden && tab === "settings") refresh();
 }, 2000);
 
-$("processed").addEventListener("change", (event) => {
-  invoke("set_processed", { on: event.target.checked })
-    .then(refresh)
-    .catch(() => {});
-});
+// ---- cloud providers -----------------------------------------------------------
 
-$("style").addEventListener("change", (event) => {
-  invoke("set_style", { style: event.target.value })
-    .then(refresh)
-    .catch(() => {});
-});
+/// A provider added here is used straight from this Mac, so it works whether
+/// or not Meliora Desktop has one of its own.
+function renderCloud(next) {
+  const cloud = next.cloud;
+  if (!cloud) return;
+  for (const [id, key] of [["cloud-speech", "speech"], ["cloud-polish", "polish"]]) {
+    const select = $(id);
+    const sig = cloud.providers.map((p) => `${p.id}${p.hasKey}`).join("|");
+    if (select.dataset.sig !== sig) {
+      select.dataset.sig = sig;
+      select.replaceChildren(
+        option("", "Meliora"),
+        ...cloud.providers.map((p) =>
+          option(p.id, p.hasKey ? p.label : `${p.label} — add a key below`, !p.hasKey),
+        ),
+      );
+    }
+    if (document.activeElement !== select) select.value = cloud[key] || "";
+  }
+  const host = $("providers");
+  if (host.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  host.replaceChildren(...cloud.providers.map(providerCard));
+}
 
-// ---- tabs -----------------------------------------------------------------
+function providerCard(provider) {
+  const card = el("div", "provider");
+  const head = el("div", "provider-head");
+  head.append(
+    el("strong", "", provider.label),
+    el("span", "state" + (provider.hasKey ? " ok" : ""), provider.hasKey ? "Key saved" : "No key yet"),
+  );
+  const grid = el("div", "provider-grid");
+  const key = el("input", "text-input key");
+  key.type = "password";
+  key.placeholder = provider.hasKey ? "Key saved — paste a new one to replace it" : "API key";
+  key.autocomplete = "off";
+  key.spellcheck = false;
+  const stt = el("input", "text-input");
+  stt.placeholder = `Speech model (${provider.defaultStt})`;
+  stt.value = provider.sttModel;
+  stt.spellcheck = false;
+  const chat = el("input", "text-input");
+  chat.placeholder = `Clean-up model (${provider.defaultChat})`;
+  chat.value = provider.chatModel;
+  chat.spellcheck = false;
+  grid.append(key, stt, chat);
+  const actions = el("div", "provider-actions");
+  const save = el("button", "solid", "Save");
+  save.type = "button";
+  save.addEventListener("click", () => {
+    const patch = { id: provider.id, sttModel: stt.value, chatModel: chat.value };
+    if (key.value.trim()) patch.key = key.value;
+    invoke("cloud_set_account", patch)
+      .then(refresh)
+      .catch((error) => {
+        $("cloud-note").textContent = String(error);
+        $("cloud-note").classList.add("bad");
+      });
+  });
+  actions.append(save);
+  if (provider.hasKey) {
+    const remove = el("button", "ghost", "Remove key");
+    remove.type = "button";
+    remove.addEventListener("click", () =>
+      invoke("cloud_set_account", { id: provider.id, key: "" }).then(refresh).catch(() => {}),
+    );
+    actions.append(remove);
+  }
+  card.append(head, grid, actions);
+  return card;
+}
 
-function showTab(name) {
+for (const [id, what] of [["cloud-speech", "speech"], ["cloud-polish", "polish"]]) {
+  $(id).addEventListener("change", (event) => {
+    invoke("cloud_choose", { what, id: event.target.value })
+      .then(refresh)
+      .catch((error) => {
+        $("cloud-note").textContent = String(error);
+        $("cloud-note").classList.add("bad");
+        refresh();
+      });
+  });
+}
+
+// ---- sections --------------------------------------------------------------------
+
+function showTab(requested) {
+  const name = ALIASES[requested] || requested;
   if (!panes[name]) return;
   tab = name;
   for (const [key, pane] of Object.entries(panes)) {
@@ -262,17 +470,11 @@ function showTab(name) {
   for (const button of tabs) {
     button.classList.toggle("is-on", button.dataset.tab === name);
   }
-  $("heading").textContent =
-    name === "history" ? "History" : name === "ai" ? "Speech & AI" : "Settings";
-  $("subheading").textContent =
-    name === "history"
-      ? "What was pasted, where, and when."
-      : name === "ai"
-        ? "How your voice becomes text, and what polishes it."
-        : "Your microphone, your key, and how much you have dictated.";
-  if (name === "ai") loadAi();
-  // Re-read on every visit: a paste that landed while another tab was showing
-  // must be in the list the moment History is opened.
+  $("heading").textContent = TITLES[name][0];
+  $("subheading").textContent = TITLES[name][1];
+  if (name === "settings") loadAi();
+  // Re-read on every visit: a dictation that landed while another section was
+  // showing must be in the list the moment Home is opened.
   refresh();
 }
 
@@ -385,9 +587,9 @@ document.addEventListener("keydown", (event) => {
     invoke("quit").catch(() => {});
     return;
   }
-  if (command && ["1", "2", "3"].includes(event.key)) {
+  if (command && ["1", "2", "3", "4", "5", "6"].includes(event.key)) {
     event.preventDefault();
-    showTab(["general", "ai", "history"][Number(event.key) - 1]);
+    showTab(["home", "insights", "dictionary", "snippets", "style", "settings"][Number(event.key) - 1]);
   }
 });
 
@@ -403,14 +605,6 @@ let options = null;
 /// Models already read, by provider id.
 const modelsByProvider = {};
 let aiError = "";
-
-function option(value, label, disabled = false) {
-  const element = document.createElement("option");
-  element.value = value;
-  element.textContent = label;
-  element.disabled = disabled;
-  return element;
-}
 
 function providerOf(model) {
   if (!model) return "";
@@ -657,21 +851,6 @@ $("model").addEventListener("change", (event) => {
 });
 
 // ---- actions --------------------------------------------------------------
-
-function copyRow(index, button) {
-  invoke("copy_clipboard", { index })
-    .then(() => {
-      button.textContent = "Copied";
-      button.classList.add("done");
-      setTimeout(() => {
-        button.textContent = "Copy";
-        button.classList.remove("done");
-      }, 1500);
-    })
-    .catch((error) => {
-      button.textContent = String(error);
-    });
-}
 
 for (const id of ["clear-general", "clear-all"]) {
   $(id).addEventListener("click", () => {
