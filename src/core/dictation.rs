@@ -354,12 +354,8 @@ impl DictationManager {
         Some(self.transcribe(&wav))
     }
 
-    /// The words of a finished clip, from the cloud provider chosen in
-    /// Settings or, by default, from Meliora Desktop.
+    /// The words of a finished clip, from Meliora Desktop.
     fn transcribe(&self, wav: &[u8]) -> Result<String, BridgeError> {
-        if let Some(route) = crate::core::cloud::speech(&self.store) {
-            return route.transcribe(wav).map_err(BridgeError::Malformed);
-        }
         let selected = crate::core::models::read_stt_model(&self.store);
         Bridge::connect(&self.data_root).and_then(|bridge| {
             bridge.transcribe(wav, (!selected.is_empty()).then_some(selected.as_str()))
@@ -981,22 +977,7 @@ impl Worker {
         // spoken and no Brain pass runs at all.
         let format = processed || crate::core::models::read_format_transcripts(&self.store);
         let polishing = Instant::now();
-        let cloud_polish = if format {
-            crate::core::cloud::polish(&self.store)
-        } else {
-            None
-        };
-        let (polished, fallback) = if let Some(route) = cloud_polish {
-            // A cloud provider chosen in Settings cleans the words up; if it
-            // fails the dictation still goes in, cleaned by the dictionary only.
-            match route.chat(&system, &deterministic) {
-                Ok(reply) => (reply.trim().to_string(), false),
-                Err(error) => {
-                    eprintln!("meliora-wisper: cloud polish failed: {error}");
-                    (deterministic.clone(), true)
-                }
-            }
-        } else if format {
+        let (polished, fallback) = if format {
             match Bridge::connect(&self.data_root) {
                 Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
                     Ok(reply) => {
@@ -1005,7 +986,7 @@ impl Worker {
                             reply.trim().chars().count()
                         );
                         check_serving_while_refused(&bridge);
-                        (reply.trim().to_string(), false)
+                        (crate::core::polish::plain_text(&reply), false)
                     }
                     Err(error) => {
                         if error.code() == "entitlement_required"
