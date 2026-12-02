@@ -216,12 +216,8 @@
   pointer-events: none;
 }
 
-.option[data-verb="history"] {
-  transform: translateX(10px);
-}
-
 .option[data-verb="settings"] {
-  transform: translateX(-10px);
+  transform: translateX(-6px);
 }
 
 .card[data-shape="hover"] .option.named {
@@ -291,6 +287,7 @@
 .card[data-shape="rest"] .option.mic svg {
   width: 12px;
   height: 12px;
+  opacity: 0;
 }
 
 /* ---------- live -------------------------------------------------------- */
@@ -825,4 +822,76 @@
   50% {
     opacity: 0.45;
   }
+}
+
+/* Resting: an empty dark capsule with a clear light rim, nothing inside. The
+ * buttons arrive on hover, with the name of whichever one the pointer is on
+ * above the card. */
+.card[data-shape="rest"]::after {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+
+.card[data-shape="hover"] .option {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+
+.card[data-shape="hover"] .options {
+  gap: 6px;
+}
+
+.card[data-shape="hover"] .option.named {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+}
+
+.card[data-shape="hover"] .option.named.is-hot {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.tipwrap {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.tip {
+  position: absolute;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(10, 10, 14, 0.96);
+  box-shadow: inset 0 0 0 1px var(--rim), 0 6px 16px rgba(0, 0, 0, 0.4);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+  transition:
+    opacity 140ms ease,
+    transform 200ms var(--ease-out);
+}
+
+.tip.is-on {
+  opacity: 1;
+  transform: none;
+}
+
+.tip kbd {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--ink);
 }
