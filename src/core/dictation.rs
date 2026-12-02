@@ -742,7 +742,10 @@ impl DictationManager {
             self.bump_epoch();
             self.reset_stop_requested();
             match self.recorder.resume() {
-                Ok(()) => self.set_hands_free(true),
+                Ok(()) => {
+                    (self.sink)(UiEvent::Dictation(DictationEvent::Resumed));
+                    self.set_hands_free(true)
+                }
                 Err(error) => {
                     // The microphone will not reopen, so this turn cannot go on.
                     self.bump_epoch();
@@ -820,6 +823,7 @@ impl DictationManager {
         // clock — not the stop the double-press wait defers.
         self.mark_stop_requested();
         self.set_release_pending(true);
+        (self.sink)(UiEvent::Dictation(DictationEvent::Finishing));
         let epoch = self.bump_epoch();
         let this = Arc::clone(self);
         // The give-up timer belongs to the release too, not only to a stop: a
@@ -878,6 +882,7 @@ impl DictationManager {
     }
 
     fn stop_now(self: &Arc<Self>) {
+        (self.sink)(UiEvent::Dictation(DictationEvent::Finishing));
         self.mark_stop_requested();
         self.set_release_pending(false);
         self.set_hands_free(false);
