@@ -595,6 +595,13 @@ button.row:hover {
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+.stat-num small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  letter-spacing: 0;
+}
+
 .stat-num {
   font-size: 20px;
   font-weight: 600;
@@ -605,4 +612,56 @@ button.row:hover {
 .stat-label {
   font-size: 11px;
   color: var(--ink-3);
+}
+
+.number {
+  flex: none;
+  width: 72px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 5px 8px;
+  text-align: right;
+}
+
+.number:focus-visible {
+  outline: 1px solid var(--ink-3);
+  outline-offset: 1px;
+}
+
+.today {
+  margin-bottom: 20px;
+  padding: 13px 14px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.today-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.today-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  margin-top: 8px;
+}
+
+.today-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.rows + .section {
+  margin-top: 4px;
 }
