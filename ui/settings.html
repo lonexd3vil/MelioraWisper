@@ -109,40 +109,17 @@
           </p>
           </div>
 
-          <h2 class="section">While recording</h2>
-          <div class="rows">
-            <div class="row static">
-              <span class="row-text">
-                <span class="row-title">✓ pastes</span>
-                <span class="row-detail">Stops listening and pastes into the app you were in.</span>
-              </span>
-            </div>
-            <div class="row static">
-              <span class="row-text">
-                <span class="row-title">✕ discards</span>
-                <span class="row-detail">Stops listening and pastes nothing. Esc does the same.</span>
-              </span>
-            </div>
-            <div class="row static">
-              <span class="row-text">
-                <span class="row-title">Where it goes</span>
-                <span class="row-detail">The app you started in. If it will not come forward, the clipboard.</span>
-              </span>
-            </div>
+          <h2 class="section">Your dictation</h2>
+          <div class="stats">
+            <div class="stat"><span class="stat-num" id="stat-dictations">0</span><span class="stat-label">Dictations</span></div>
+            <div class="stat"><span class="stat-num" id="stat-words">0</span><span class="stat-label">Words</span></div>
+            <div class="stat"><span class="stat-num" id="stat-average">0</span><span class="stat-label">Words each</span></div>
           </div>
-
-          <h2 class="section">Desktop</h2>
           <div class="rows">
-            <div class="row static">
-              <span class="row-text">
-                <span class="row-title" id="desktop-status">Waiting for Meliora…</span>
-                <span class="row-detail">Meliora transcribes and polishes. Audio is not kept.</span>
-              </span>
-            </div>
             <button class="row" id="clear-general">
               <span class="row-text">
                 <span class="row-title">Clear history</span>
-                <span class="row-detail">Empties the dictation list and the clipboard list.</span>
+                <span class="row-detail">Removes saved dictations and clipboard items from this Mac.</span>
               </span>
             </button>
           </div>
