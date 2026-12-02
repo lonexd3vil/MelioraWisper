@@ -163,9 +163,6 @@ fn main() {
             snippet_add,
             snippet_remove,
             set_category_style,
-            cloud_set_account,
-            cloud_choose,
-            set_typing_wpm,
             undo_cancel,
             copy_result,
             open_accessibility,
@@ -759,12 +756,6 @@ async fn set_input(id: u32) -> Result<Vec<inputs::InputRow>, String> {
     .map_err(|error| error.to_string())?
 }
 
-/// The person's own typing speed, which Settings sets the speaking speed against.
-#[tauri::command]
-fn set_typing_wpm(wpm: u32, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
-    core::models::write_typing_wpm(&wisper.store, wpm)
-}
-
 #[tauri::command]
 fn dictionary_add(
     from: Option<String>,
@@ -812,33 +803,6 @@ fn set_category_style(
     let category = core::polish::AppCategory::parse(&category)
         .ok_or_else(|| format!("no category \"{category}\""))?;
     core::models::write_category_style(&wisper.store, category, &style)
-}
-
-/// A cloud provider's key and models. The key is written, never read back.
-#[tauri::command]
-fn cloud_set_account(
-    id: String,
-    key: Option<String>,
-    stt_model: Option<String>,
-    chat_model: Option<String>,
-    wisper: tauri::State<'_, Arc<Wisper>>,
-) -> Result<(), String> {
-    let mut cloud = core::cloud::Cloud::load(&wisper.store);
-    cloud.set_account(&id, key.as_deref(), stt_model.as_deref(), chat_model.as_deref())?;
-    cloud.save(&wisper.store)
-}
-
-/// Where the words ("speech") or their clean-up ("polish") come from: a
-/// provider id, or "" for Meliora.
-#[tauri::command]
-fn cloud_choose(
-    what: String,
-    id: String,
-    wisper: tauri::State<'_, Arc<Wisper>>,
-) -> Result<(), String> {
-    let mut cloud = core::cloud::Cloud::load(&wisper.store);
-    cloud.choose(&what, &id)?;
-    cloud.save(&wisper.store)
 }
 
 #[tauri::command]
@@ -982,9 +946,10 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             turn.app.clone(),
             turn.long,
             turn.seconds,
+            turn.fallback,
         )
     };
-    let (text, interim, app, long, seconds) = staged;
+    let (text, interim, app, long, seconds, fallback) = staged;
     let store = wisper.store.clone();
     let sink = wisper.sink.clone();
     let dictation = wisper.dictation.clone();
@@ -1017,9 +982,11 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             }
         };
         let mut history = History::new(&store);
-        history.push_timed(
+        history.push_full(
             history_text(&interim, &text),
             app,
+            interim.trim().to_string(),
+            fallback,
             interim.split_whitespace().count() as u32,
             seconds,
         );
