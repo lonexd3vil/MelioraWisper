@@ -49,7 +49,7 @@ pub struct ClipboardRow {
 }
 
 /// Everything the two tabs draw in one answer.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     /// The desktop's own state sentence, the same one the pill would show.
@@ -73,6 +73,10 @@ pub struct Snapshot {
     /// What has been dictated, counted from the saved history.
     pub dictations: usize,
     pub words: usize,
+    /// Speaking speed against typing speed, and when today's dictations cluster.
+    pub insights: crate::core::insights::Insights,
+    /// Today's summary as last written, possibly stale.
+    pub summary: crate::core::insights::Summary,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -122,6 +126,12 @@ pub fn snapshot(
         fn_trusted: false,
         processed: crate::core::models::read_processed(store),
         style: crate::core::models::read_style(store),
+        insights: crate::core::insights::compute(
+            &history.rows,
+            crate::core::models::read_typing_wpm(store),
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        ),
+        summary: crate::core::insights::read_summary(store),
         inputs: crate::inputs::list(),
         dictations: history.rows.len(),
         words: history
