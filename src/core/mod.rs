@@ -12,6 +12,7 @@ pub mod dictionary;
 pub mod extconfig;
 pub mod history;
 pub mod hotkey;
+pub mod insights;
 pub mod inserter;
 pub mod models;
 pub mod polish;
@@ -107,6 +108,9 @@ pub enum DictationEvent {
         /// A long take (hands-free, or at least eight seconds): its words are
         /// shown on a card with a Copy button once they are in.
         long: bool,
+        /// How long the person spoke, in seconds: from the key going down to
+        /// the stop, before any transcribing or polishing.
+        seconds: f32,
     },
     Pasted {
         text: String,
