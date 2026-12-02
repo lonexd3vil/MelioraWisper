@@ -158,8 +158,14 @@ fn main() {
             set_processed,
             set_style,
             set_input,
+            dictionary_add,
+            dictionary_remove,
+            snippet_add,
+            snippet_remove,
+            set_category_style,
+            cloud_set_account,
+            cloud_choose,
             set_typing_wpm,
-            daily_summary,
             undo_cancel,
             copy_result,
             open_accessibility,
@@ -759,48 +765,80 @@ fn set_typing_wpm(wpm: u32, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(),
     core::models::write_typing_wpm(&wisper.store, wpm)
 }
 
-/// Today's dictations in one or two sentences, written by the polish model.
-///
-/// Kept per day and per count: opening Settings again reads the saved one, and
-/// only a new dictation (or a refresh) asks the model again.
 #[tauri::command]
-async fn daily_summary(
-    refresh: bool,
+fn dictionary_add(
+    from: Option<String>,
+    to: String,
     wisper: tauri::State<'_, Arc<Wisper>>,
-) -> Result<core::insights::Summary, String> {
-    let store = wisper.store.clone();
-    let root = wisper.dictation.data_root().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || {
-        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let history = History::new(&store);
-        let today = history
-            .rows
-            .iter()
-            .filter(|row| row.at.starts_with(&date))
-            .count();
-        let saved = core::insights::read_summary(&store);
-        if today == 0 {
-            return Ok(core::insights::Summary::default());
-        }
-        if !refresh && saved.date == date && saved.count == today && !saved.text.is_empty() {
-            return Ok(saved);
-        }
-        let transcript = core::insights::transcript_for(&history.rows, &date, 6000);
-        let text = core::bridge::Bridge::connect(&root)
-            .and_then(|bridge| {
-                bridge.polish(core::insights::SUMMARY_SYSTEM, &transcript, "wisper-summary")
-            })
-            .map_err(|error| error.message())?;
-        let summary = core::insights::Summary {
-            date,
-            count: today,
-            text: text.trim().to_string(),
-        };
-        core::insights::write_summary(&store, &summary);
-        Ok(summary)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+) -> Result<(), String> {
+    let mut dictionary = core::dictionary::Dictionary::load(&wisper.store);
+    dictionary.add(from.as_deref().unwrap_or(""), &to)?;
+    dictionary.save(&wisper.store);
+    Ok(())
+}
+
+#[tauri::command]
+fn dictionary_remove(kind: String, index: usize, wisper: tauri::State<'_, Arc<Wisper>>) {
+    let mut dictionary = core::dictionary::Dictionary::load(&wisper.store);
+    if kind == "word" {
+        dictionary.remove_word(index);
+    } else {
+        dictionary.remove_correction(index);
+    }
+    dictionary.save(&wisper.store);
+}
+
+#[tauri::command]
+fn snippet_add(
+    trigger: String,
+    body: String,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<(), String> {
+    core::snippets::Snippets::load(&wisper.store).add(&trigger, &body)
+}
+
+#[tauri::command]
+fn snippet_remove(index: usize, wisper: tauri::State<'_, Arc<Wisper>>) {
+    core::snippets::Snippets::load(&wisper.store).remove(index);
+}
+
+/// The voice for one kind of app: personal messages, work messages, email, other.
+#[tauri::command]
+fn set_category_style(
+    category: String,
+    style: String,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<(), String> {
+    let category = core::polish::AppCategory::parse(&category)
+        .ok_or_else(|| format!("no category \"{category}\""))?;
+    core::models::write_category_style(&wisper.store, category, &style)
+}
+
+/// A cloud provider's key and models. The key is written, never read back.
+#[tauri::command]
+fn cloud_set_account(
+    id: String,
+    key: Option<String>,
+    stt_model: Option<String>,
+    chat_model: Option<String>,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<(), String> {
+    let mut cloud = core::cloud::Cloud::load(&wisper.store);
+    cloud.set_account(&id, key.as_deref(), stt_model.as_deref(), chat_model.as_deref())?;
+    cloud.save(&wisper.store)
+}
+
+/// Where the words ("speech") or their clean-up ("polish") come from: a
+/// provider id, or "" for Meliora.
+#[tauri::command]
+fn cloud_choose(
+    what: String,
+    id: String,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<(), String> {
+    let mut cloud = core::cloud::Cloud::load(&wisper.store);
+    cloud.choose(&what, &id)?;
+    cloud.save(&wisper.store)
 }
 
 #[tauri::command]
