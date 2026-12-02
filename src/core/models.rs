@@ -245,22 +245,6 @@ pub fn write_style(store: &Path, id: &str) -> Result<(), String> {
     write_key(store, "dictationStyle", Value::String(id.to_string()))
 }
 
-/// The person's own typing speed, which the speaking speed is set against.
-pub fn read_typing_wpm(store: &Path) -> u32 {
-    read_key(store, "typingWpm")
-        .and_then(|value| value.as_u64())
-        .map(|wpm| wpm as u32)
-        .filter(|wpm| (5..=300).contains(wpm))
-        .unwrap_or(crate::core::insights::DEFAULT_TYPING_WPM)
-}
-
-pub fn write_typing_wpm(store: &Path, wpm: u32) -> Result<(), String> {
-    if !(5..=300).contains(&wpm) {
-        return Err("Typing speed is between 5 and 300 words a minute.".into());
-    }
-    write_key(store, "typingWpm", Value::from(wpm))
-}
-
 /// The voice chosen for one kind of app. Falls back to the single style an
 /// earlier build kept, then to formal; a style the category does not offer
 /// is casual, as everywhere.
