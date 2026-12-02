@@ -8,6 +8,34 @@
   </head>
   <body>
     <main class="sheet">
+      <aside class="side" id="side">
+        <div class="brand" data-drag>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 9v6M9 6v12M13 8v8M17 10v4M21 11v2" /></svg>
+          </span>
+          <span class="brand-name">Wispr</span>
+        </div>
+        <nav class="tabs" aria-label="Settings sections">
+          <button class="tab is-on" data-tab="general">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16" /><circle cx="9.5" cy="8" r="2.1" /><circle cx="14.5" cy="16" r="2.1" /></svg>
+            General
+          </button>
+          <button class="tab" data-tab="ai">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7z" /><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" /></svg>
+            Speech &amp; AI
+          </button>
+          <button class="tab" data-tab="history">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" /><path d="M12 7.6V12l3 1.8" /></svg>
+            History
+          </button>
+        </nav>
+        <footer class="foot">
+          <span class="status-line"><span class="dot" id="status-dot"></span><span id="status">Waiting for Meliora…</span></span>
+          <span class="quiet" id="version"></span>
+        </footer>
+      </aside>
+
+      <section class="main">
       <header class="head" id="head">
         <div class="head-text">
           <h1 id="heading">Settings</h1>
@@ -20,34 +48,39 @@
         </button>
       </header>
 
-      <nav class="tabs" aria-label="Settings sections">
-        <button class="tab is-on" data-tab="general">General</button>
-        <button class="tab" data-tab="ai">Speech &amp; AI</button>
-        <button class="tab" data-tab="history">History</button>
-      </nav>
-
       <div class="panes">
         <section class="pane" id="pane-general" aria-labelledby="heading">
+          <h2 class="section">Microphone</h2>
+          <div class="rows">
+            <label class="row field">
+              <span class="row-text">
+                <span class="row-title">Input</span>
+                <span class="row-detail" id="input-detail">The same input as System Settings → Sound.</span>
+              </span>
+              <select id="input" class="select" aria-label="Microphone"></select>
+            </label>
+          </div>
+
           <div id="fn-block" hidden>
             <h2 class="section">Dictation key</h2>
             <div class="rows">
               <div class="row static">
                 <span class="row-text">
                   <span class="row-title">fn</span>
-                  <span class="row-detail">Hold fn and speak; release it to see the text. Tap fn twice to keep listening, then tap it once (or press ✓) to finish. A tap of a second or less is too short to dictate.</span>
+                  <span class="row-detail">Hold fn and speak, then release. Tap twice to keep listening; tap once more (or press ✓) to finish.</span>
                 </span>
               </div>
               <div class="row static" id="fn-trust" hidden>
                 <span class="row-text">
                   <span class="row-title">Allow Accessibility to paste</span>
-                  <span class="row-detail">Wispr types the words into other apps and checks which field has focus, which macOS only allows once Wispr is under Privacy &amp; Security → Accessibility. The fn key itself needs no permission.</span>
+                  <span class="row-detail">Needed to paste into other apps and to see which field has focus.</span>
                 </span>
                 <button id="fn-open" class="row-action" type="button">Open settings</button>
               </div>
               <div class="row static">
                 <span class="row-text">
                   <span class="row-title">If the emoji picker opens</span>
-                  <span class="row-detail">In System Settings → Keyboard, set “Press 🌐 key to” to “Do Nothing”, so fn only dictates.</span>
+                  <span class="row-detail">Set “Press 🌐 key to” to “Do Nothing” in System Settings → Keyboard.</span>
                 </span>
               </div>
             </div>
@@ -81,19 +114,19 @@
             <div class="row static">
               <span class="row-text">
                 <span class="row-title">✓ pastes</span>
-                <span class="row-detail">Stops the microphone and inserts what it heard into the app you were in.</span>
+                <span class="row-detail">Stops listening and pastes into the app you were in.</span>
               </span>
             </div>
             <div class="row static">
               <span class="row-text">
                 <span class="row-title">✕ discards</span>
-                <span class="row-detail">Stops the microphone and pastes nothing. Esc does the same.</span>
+                <span class="row-detail">Stops listening and pastes nothing. Esc does the same.</span>
               </span>
             </div>
             <div class="row static">
               <span class="row-text">
                 <span class="row-title">Where it goes</span>
-                <span class="row-detail">Back into the app the turn started in. If it will not come forward, the words go to the clipboard instead — never into another window.</span>
+                <span class="row-detail">The app you started in. If it will not come forward, the clipboard.</span>
               </span>
             </div>
           </div>
@@ -103,7 +136,7 @@
             <div class="row static">
               <span class="row-text">
                 <span class="row-title" id="desktop-status">Waiting for Meliora…</span>
-                <span class="row-detail">Meliora transcribes and polishes. The audio is not kept.</span>
+                <span class="row-detail">Meliora transcribes and polishes. Audio is not kept.</span>
               </span>
             </div>
             <button class="row" id="clear-general">
@@ -145,7 +178,7 @@
             <label class="row field">
               <span class="row-text">
                 <span class="row-title">Process every dictation</span>
-                <span class="row-detail">Off: your words are cleaned up lightly. On: Meliora Assistant rewrites the whole dictation, using the model chosen below, in the style you pick.</span>
+                <span class="row-detail">Off: a light clean-up. On: Meliora Assistant rewrites the whole dictation in the style you pick.</span>
               </span>
               <input type="checkbox" id="processed" class="switch" aria-label="Processed dictations">
             </label>
@@ -207,13 +240,7 @@
         </section>
       </div>
 
-      <footer class="foot">
-        <span class="dot" id="status-dot"></span>
-        <span id="status">Waiting for Meliora…</span>
-        <span class="spacer"></span>
-        <span class="quiet" id="version"></span>
-        <span class="quiet">Everything stays on this Mac</span>
-      </footer>
+      </section>
     </main>
 
     <script src="settings.js"></script>
