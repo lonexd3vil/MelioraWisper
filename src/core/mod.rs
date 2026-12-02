@@ -86,6 +86,12 @@ pub enum DictationEvent {
     Polishing {
         raw: String,
     },
+    /// The person stopped speaking: the microphone is closing and the words
+    /// are on their way to be transcribed. The pill goes to its working state
+    /// at once instead of holding a flat waveform until the answer arrives.
+    Finishing,
+    /// A second tap continued the take that `Finishing` announced.
+    Resumed,
     Ready {
         raw: String,
         polished: String,
