@@ -19,6 +19,7 @@ const micName = document.getElementById("micname");
 const resultText = document.getElementById("result-text");
 const resultHint = document.getElementById("result-hint");
 const resultCopy = document.getElementById("result-copy");
+const hint = document.querySelector(".transcript .hint");
 
 const REST = { width: 56, height: 18 };
 const HOVER = { width: 136, height: 36 };
@@ -52,6 +53,9 @@ const state = {
   scale: 1,
   fallback: false,
   chunked: false,
+  warming: false, // the card is up but the microphone is not delivering yet
+  finishing: false, // the person stopped; the words are being worked out
+  hoverBlocked: false, // a dismissed card: stay collapsed until the pointer moves
 };
 
 // ---------- the tape -------------------------------------------------------
@@ -83,6 +87,8 @@ const tape = {
   heardAt: 0,
   collapse: 0,
   lastFrame: 0,
+  wakeAt: 0,
+  finishAt: 0,
 };
 
 function resetTape() {
@@ -94,6 +100,7 @@ function resetTape() {
   tape.liveTone = 0.35;
   tape.heardAt = performance.now();
   tape.collapse = 0;
+  tape.wakeAt = 0;
 }
 
 // Loudness as the ear hears it. The meter hands over an amplitude above this
@@ -155,17 +162,30 @@ function drawTape(now) {
   ctx.clearRect(0, 0, width, height);
 
   if (state.phase === "polishing") {
-    drawDots(ctx, width, height, now);
+    drawWorking(ctx, width, height, now, 1);
     return;
   }
   if (state.phase !== "listening") {
     drawIdle(ctx, width, height, now);
     return;
   }
-  drawBars(ctx, width, height);
+  if (state.warming) {
+    drawWarmup(ctx, width, height, now);
+    return;
+  }
+  if (state.finishing) {
+    // The bars settle into the working dots instead of cutting to them.
+    const t = Math.min(1, (now - tape.finishAt) / 240);
+    if (t < 1) drawBars(ctx, width, height, 1 - t);
+    drawWorking(ctx, width, height, now, t);
+    return;
+  }
+  // The first bars rise out of the baseline when the microphone comes up.
+  const wake = Math.min(1, (now - tape.wakeAt) / 380);
+  drawBars(ctx, width, height, 1 - Math.pow(1 - wake, 3));
 }
 
-function drawBars(ctx, width, height) {
+function drawBars(ctx, width, height, scale = 1) {
   const middle = height / 2;
   const maxBar = middle - 3;
   const gap = 2.2;
@@ -184,13 +204,13 @@ function drawBars(ctx, width, height) {
   for (let i = 0; i < COLUMNS; i += 1) {
     const x = i * (barWidth + gap) - travel;
     const loudness = rounded(i);
-    const half = Math.max(1, loudness * maxBar);
+    const half = Math.max(1, loudness * maxBar * scale);
     const age = i / (COLUMNS - 1);
     const live = Math.max(0, (age - 0.78) / 0.22); // 0 old, 1 at the live edge
 
     // Old audio fades into the left edge; the newest is fully lit.
     const fade = Math.min(1, age * 3.2);
-    ctx.globalAlpha = (0.18 + 0.82 * age) * (0.4 + 0.6 * fade);
+    ctx.globalAlpha = (0.18 + 0.82 * age) * (0.4 + 0.6 * fade) * (0.35 + 0.65 * scale);
     const gradient = ctx.createLinearGradient(0, middle - half, 0, middle + half);
     const tone = tape.columns[i].tone;
     gradient.addColorStop(0, barColor(Math.min(1, tone + 0.25)));
@@ -211,22 +231,48 @@ function drawBars(ctx, width, height) {
   ctx.globalAlpha = 1;
 }
 
-/// Three dots while the words are polished — Wispr Flow's "working" state, and
-/// cheaper to read at 220 × 44 than a full ring.
-function drawDots(ctx, width, height, now) {
+/// Working: a row of seven dots with a swell travelling through it, for the
+/// stretch between the last word and the pasted text. It reads as "on it", and
+/// it is the same shape whether the words are being transcribed or polished.
+function drawWorking(ctx, width, height, now, fade) {
   const middle = height / 2;
-  const spacing = 10;
-  for (let k = 0; k < 3; k += 1) {
-    const phase = now / 620 - k * 0.22;
-    const lift = Math.max(0, Math.sin(phase * Math.PI * 2)) * 2.4;
-    const radius = 2.4 + Math.max(0, Math.sin(phase * Math.PI * 2)) * 0.9;
-    ctx.globalAlpha = 0.4 + 0.6 * Math.max(0, Math.sin(phase * Math.PI * 2));
+  const spacing = 11;
+  const count = 7;
+  for (let k = 0; k < count; k += 1) {
+    const wave = 0.5 + 0.5 * Math.sin(now / 340 - k * 0.7);
+    ctx.globalAlpha = fade * (0.28 + 0.72 * wave);
     ctx.fillStyle = "rgb(232, 234, 241)";
     ctx.beginPath();
-    ctx.arc(width / 2 + (k - 1) * spacing, middle - lift, radius, 0, Math.PI * 2);
+    ctx.arc(
+      width / 2 + (k - (count - 1) / 2) * spacing,
+      middle,
+      1.7 + 1.5 * wave * fade,
+      0,
+      Math.PI * 2,
+    );
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+}
+
+/// Starting the microphone: a dim baseline with a soft light sweeping along it.
+/// The card is up the instant the key is, and this is what it says until the
+/// first audio can be heard.
+function drawWarmup(ctx, width, height, now) {
+  const middle = height / 2;
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = "rgb(232, 234, 241)";
+  ctx.fillRect(0, middle - 0.5, width, 1);
+  const sweep = ((now % 1100) / 1100) * (width + 80) - 40;
+  const gradient = ctx.createLinearGradient(sweep - 40, 0, sweep + 40, 0);
+  gradient.addColorStop(0, "rgba(232, 234, 241, 0)");
+  gradient.addColorStop(0.5, "rgba(232, 234, 241, 0.85)");
+  gradient.addColorStop(1, "rgba(232, 234, 241, 0)");
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.roundRect(sweep - 40, middle - 1.25, 80, 2.5, 1.25);
+  ctx.fill();
 }
 
 /// Nothing to show: the row settles into a resting arc that breathes slowly,
@@ -259,8 +305,9 @@ function ensureAnimation() {
 function animate(now) {
   rafId = null;
   const live = state.phase === "listening" || state.phase === "polishing";
+  const settled = state.phase === "listening" && !state.warming && !state.finishing;
 
-  if (state.phase === "listening") {
+  if (settled) {
     const delta = Math.min(0.1, (now - (tape.lastFrame || now)) / 1000);
     tape.env = follow(tape.env, tape.target, delta * 1000);
     tape.live = tape.env;
@@ -286,7 +333,7 @@ function wantedShape() {
   if (state.phase === "listening" || state.phase === "polishing") return "live";
   if (state.overlay) return state.overlay.kind;
   if (state.notice) return "notice";
-  return state.hover ? "hover" : "rest";
+  return state.hover && !state.hoverBlocked ? "hover" : "rest";
 }
 
 function shapeSize(shape) {
@@ -371,6 +418,17 @@ function render() {
   card.dataset.ready = state.ready ? "on" : "off";
   card.dataset.speech = state.speech ? "on" : "off";
   card.dataset.handsFree = state.handsFree ? "on" : "off";
+  card.dataset.stage =
+    state.phase === "polishing" || state.finishing
+      ? "working"
+      : state.phase === "listening" && state.warming
+        ? "warming"
+        : "live";
+  hint.textContent = state.warming
+    ? "Starting microphone…"
+    : card.dataset.stage === "working"
+      ? "Processing…"
+      : "Listening…";
   card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
 
   if (shape === "live") ensureAnimation();
@@ -465,6 +523,7 @@ function onEvent(event) {
     }
     case "levels": {
       if (state.phase !== "listening") return;
+      if (state.warming) wake();
       const empty =
         event.rms <= 0.001 && Array.isArray(event.bands) && event.bands.every((b) => b <= 0.001);
       state.speech = !!event.isSpeaking;
@@ -506,16 +565,19 @@ function onEvent(event) {
 function onDictation(event) {
   switch (event.event) {
     case "microphone": {
+      wake();
       showMic(event.name);
       return;
     }
     case "tooShort": {
+      endTurn();
       state.phase = "idle";
       state.handsFree = false;
       showOverlay("tap", {}, TAP_STAY);
       return;
     }
     case "noTextbox": {
+      endTurn();
       state.phase = "idle";
       showOverlay(
         "result",
@@ -533,11 +595,26 @@ function onDictation(event) {
       state.overlay = null;
       state.mic = false;
       state.phase = "listening";
+      state.warming = true;
+      state.finishing = false;
       state.fallback = false;
       state.chunked = false;
       resetTape();
       setWords("");
       hideNotice();
+      render();
+      return;
+    }
+    case "finishing": {
+      if (state.phase !== "listening" || state.finishing) return;
+      state.finishing = true;
+      tape.finishAt = performance.now();
+      tape.target = 0;
+      render();
+      return;
+    }
+    case "resumed": {
+      state.finishing = false;
       render();
       return;
     }
@@ -552,6 +629,7 @@ function onDictation(event) {
       return;
     }
     case "ready": {
+      endTurn();
       state.phase = "idle";
       state.fallback = !!event.fallback;
       state.chunked = !!event.chunked;
@@ -559,6 +637,7 @@ function onDictation(event) {
       return;
     }
     case "pasted": {
+      endTurn();
       state.phase = "idle";
       state.handsFree = false;
       if (event.card) {
@@ -580,6 +659,7 @@ function onDictation(event) {
       return;
     }
     case "cancelled": {
+      endTurn();
       state.phase = "idle";
       state.handsFree = false;
       if (event.undoable) {
@@ -590,6 +670,7 @@ function onDictation(event) {
       return;
     }
     case "failed": {
+      endTurn();
       state.phase = "idle";
       showNotice(event.message, true);
       return;
@@ -597,6 +678,19 @@ function onDictation(event) {
     default:
       return;
   }
+}
+
+function endTurn() {
+  state.warming = false;
+  state.finishing = false;
+}
+
+/// The microphone is delivering: the loader gives way to the waveform.
+function wake() {
+  if (!state.warming) return;
+  state.warming = false;
+  tape.wakeAt = performance.now();
+  render();
 }
 
 function hideNotice() {
@@ -619,12 +713,18 @@ listen("wisper://hover", (e) => {
   // The page's own sign of a pointer counts only while it is fresh: a pointer
   // that left without a leave event must not keep the pill open for good. The
   // native poll is the one that says the pointer is gone.
-  if (!e.payload && performance.now() - lastMoveAt < 200) return;
   if (e.payload) {
+    if (state.hoverBlocked) return;
     state.hover = true;
     render();
   } else {
+    // The native poll is the authority on the pointer leaving. A move the page
+    // saw just before the answer is not proof it is still inside: only a move
+    // *after* the answer keeps the pill open.
+    const askedAt = performance.now();
+    state.hoverBlocked = false;
     hoverLeave = window.setTimeout(() => {
+      if (lastMoveAt > askedAt) return;
       state.hover = false;
       render();
     }, 180);
@@ -685,6 +785,8 @@ function setWords(text) {
 function optimisticListen() {
   if (state.phase !== "idle") return;
   state.phase = "listening";
+  state.warming = true;
+  state.finishing = false;
   state.overlay = null;
   resetTape();
   setWords("");
@@ -699,6 +801,10 @@ for (const button of document.querySelectorAll("[data-verb]")) {
     event.preventDefault();
     const verb = button.dataset.verb;
     if (verb === "close") {
+      // A dismissed card leaves the pill closed, not hovering where the card was.
+      state.hover = false;
+      state.hoverBlocked = true;
+      blockedAt = { x: lastX, y: lastY };
       clearOverlay();
       return;
     }
@@ -745,8 +851,18 @@ document.getElementById("undo-button").addEventListener("click", () => {
 // better than a poll that runs while the window is resizing under it, and it
 // keeps the pill open while the pointer is on any part of it, focused or not.
 let lastMoveAt = 0;
-document.addEventListener("mousemove", () => {
+let lastX = 0;
+let lastY = 0;
+let blockedAt = { x: 0, y: 0 };
+document.addEventListener("mousemove", (event) => {
   lastMoveAt = performance.now();
+  lastX = event.clientX;
+  lastY = event.clientY;
+  if (state.hoverBlocked) {
+    // Stay collapsed until the pointer really goes somewhere.
+    if (Math.hypot(lastX - blockedAt.x, lastY - blockedAt.y) < 10) return;
+    state.hoverBlocked = false;
+  }
   window.clearTimeout(hoverLeave);
   if (!state.hover) {
     state.hover = true;
