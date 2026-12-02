@@ -39,7 +39,7 @@ pub const FINAL_TIMEOUT_MS: u64 = 20_000;
 use crate::core::bridge::{Bridge, BridgeError};
 use crate::core::dictionary::Dictionary;
 use crate::core::inserter::{plan_insert, refusal_message, InsertPlan};
-use crate::core::polish::{apply_dictionary, dictionary_hint, polish_system};
+use crate::core::polish::{apply_dictionary, apply_vocabulary, dictionary_hint, polish_system};
 use crate::core::recorder::LocalRecorder;
 use crate::core::snippets::Snippets;
 use crate::core::{DictationEvent, EventSink, UiEvent};
@@ -960,7 +960,7 @@ impl Worker {
     fn polish_and_emit(&self, generation: u64, raw: String, app: String, chunked: bool) {
         let dict = Dictionary::load(&self.store);
         let pairs = dict.pairs();
-        let deterministic = apply_dictionary(&raw, &pairs);
+        let deterministic = apply_vocabulary(&apply_dictionary(&raw, &pairs), &dict.words);
 
         // Processed Dictations: the assistant rewrites the whole dictation in
         // the chosen voice, and always runs, whatever the formatting toggle says.
