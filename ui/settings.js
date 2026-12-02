@@ -42,11 +42,7 @@ function render(next) {
   // what fn does, and to whether the system lets this app hear it.
   renderProcessed(next);
   renderInputs(next.inputs || []);
-  $("stat-dictations").textContent = String(next.dictations || 0);
-  $("stat-words").textContent = String(next.words || 0);
-  $("stat-average").textContent = String(
-    next.dictations ? Math.round(next.words / next.dictations) : 0,
-  );
+  renderInsights(next);
   $("fn-block").hidden = !next.fnKey;
   $("chord-block").hidden = Boolean(next.fnKey);
   $("fn-trust").hidden = !next.fnKey || next.fnTrusted;
@@ -147,6 +143,68 @@ function renderProcessed(next) {
   const current = next.styles.find((s) => s.id === next.style);
   $("style-detail").textContent = current ? current.detail : "";
 }
+
+// Speaking speed against typing speed, and today's summary. The summary is
+// written by the polish model, so it is asked for when the page is opened and
+// today has words in it, and kept until another dictation makes it stale.
+let summaryAsked = "";
+function renderInsights(next) {
+  const i = next.insights;
+  if (!i) return;
+  $("stat-speaking").textContent = i.speakingWpm ? String(i.speakingWpm) : "–";
+  if (document.activeElement !== $("typing")) $("typing").value = String(i.typingWpm);
+  $("stat-typing").textContent = String(i.typingWpm);
+  $("stat-speedup").textContent = i.speedup ? i.speedup.toFixed(1) : "–";
+  $("stat-speedup-label").textContent = i.measured
+    ? `Faster by voice · ${i.measured} dictation${i.measured === 1 ? "" : "s"}`
+    : "Dictate to measure";
+  const meta = [];
+  if (i.today) meta.push(`${i.today} dictation${i.today === 1 ? "" : "s"}`);
+  if (i.peak) meta.push(`busiest ${i.peak}`);
+  $("today-meta").textContent = meta.join(" · ");
+  const fresh = next.summary && next.summary.date === i.date && next.summary.count === i.today;
+  if (!i.today) {
+    $("summary-text").textContent = "Nothing dictated today yet.";
+    $("summary-refresh").hidden = true;
+    return;
+  }
+  $("summary-refresh").hidden = false;
+  if (next.summary && next.summary.text && next.summary.date === i.date) {
+    $("summary-text").textContent = next.summary.text;
+  }
+  if (!fresh) requestSummary(false, i.date + ":" + i.today);
+}
+
+function requestSummary(force, key) {
+  if (!force && summaryAsked === key) return;
+  summaryAsked = key || summaryAsked;
+  $("summary-refresh").disabled = true;
+  if (!$("summary-text").dataset.has) $("summary-text").textContent = "Reading today…";
+  invoke("daily_summary", { refresh: Boolean(force) })
+    .then((summary) => {
+      if (summary && summary.text) {
+        $("summary-text").textContent = summary.text;
+        $("summary-text").dataset.has = "1";
+      }
+    })
+    .catch((error) => {
+      $("summary-text").textContent = String(error);
+    })
+    .finally(() => {
+      $("summary-refresh").disabled = false;
+    });
+}
+
+$("summary-refresh").addEventListener("click", () => requestSummary(true));
+
+$("typing").addEventListener("change", (event) => {
+  invoke("set_typing_wpm", { wpm: Number(event.target.value) })
+    .then(refresh)
+    .catch((error) => {
+      $("today-meta").textContent = String(error);
+      refresh();
+    });
+});
 
 // The microphone picker is the system's input: choosing sets it, and the list
 // is re-read while the window is open, so a change made in Sound settings (or
