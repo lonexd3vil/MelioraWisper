@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod clipboard;
+pub mod cloud;
 pub mod dictation;
 pub mod dictionary;
 pub mod extconfig;
