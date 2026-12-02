@@ -36,7 +36,7 @@ let snapshot = null;
 let tab = "home";
 /// Which chord row is waiting for a keystroke, or null.
 let capturing = null;
-let styleCategory = "personal";
+let styleCategory = "all";
 
 // ---- rendering ------------------------------------------------------------
 
@@ -63,7 +63,6 @@ function render(next) {
   renderSnippets(next);
   renderStyle(next);
   renderInputs(next.inputs || []);
-  renderCloud(next);
 
   // On a Mac the key is fn and is not a setting: the chord rows give way to
   // what fn does, and to whether the system lets this app hear it.
@@ -87,7 +86,24 @@ function render(next) {
   });
 }
 
-/// Home: the dictations, grouped under their day.
+/// Home: the dictations, grouped under their day. Each shows its polished
+/// text, with the raw transcript one click away; where there is no polished
+/// version the button is greyed out and says why.
+const viewed = new Map(); // history key -> "raw" | "polished"
+
+function polishedState(row) {
+  if (!row.raw) {
+    return { ok: false, why: "This one was saved before Wispr kept both versions, so only the final text exists." };
+  }
+  if (row.fallback) {
+    return { ok: false, why: "Meliora could not be reached to polish this one, so the words went in as spoken." };
+  }
+  if (row.raw.trim() === row.text.trim()) {
+    return { ok: false, why: "Nothing was changed. Polishing was off, or the words needed no clean-up." };
+  }
+  return { ok: true, why: "" };
+}
+
 function renderHome(next) {
   const list = $("dictation");
   if (!next.history.length) {
@@ -98,23 +114,58 @@ function renderHome(next) {
   const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
   const nodes = [];
   let day = "";
-  for (const [index, row] of next.history.entries()) {
+  for (const row of next.history) {
     const [date, time] = String(row.at).split(" ");
     if (date !== day) {
       day = date;
       nodes.push(el("div", "day", date === today ? "Today" : date === yesterday ? "Yesterday" : date));
     }
+    const key = `${row.at}|${row.text.slice(0, 24)}`;
+    const polished = polishedState(row);
+    const mode = polished.ok && viewed.get(key) !== "raw" ? "polished" : "raw";
+    const shown = mode === "polished" ? row.text : row.raw || row.text;
+
     const item = el("div", "item");
-    const what = el("span", "what", row.text);
-    what.title = row.text;
+    const what = el("span", "what", shown);
+    what.title = shown;
+
+    const seg = el("span", "seg");
+    const rawBtn = segButton("Raw", mode === "raw", true, "");
+    const polBtn = segButton("Polished", mode === "polished", polished.ok, polished.why);
+    rawBtn.addEventListener("click", () => {
+      viewed.set(key, "raw");
+      renderHome(snapshot);
+    });
+    polBtn.addEventListener("click", () => {
+      if (!polished.ok) return;
+      viewed.set(key, "polished");
+      renderHome(snapshot);
+    });
+    seg.append(rawBtn.wrap || rawBtn, polBtn.wrap || polBtn);
+
     const copy = el("button", "act", "Copy");
     copy.type = "button";
-    copy.addEventListener("click", () => copyText(row.text, copy));
-    item.append(el("span", "when", time || ""), what, el("span", "tag", row.app || ""), copy);
+    copy.addEventListener("click", () => copyText(shown, copy));
+    item.append(el("span", "when", time || ""), what, el("span", "tag", row.app || ""), seg, copy);
     nodes.push(item);
-    void index;
   }
   list.replaceChildren(...nodes);
+}
+
+/// A segment of the Raw | Polished switch. A greyed-out one is wrapped so the
+/// explanation still shows on hover: a disabled button receives no pointer events.
+function segButton(label, on, enabled, why) {
+  const button = el("button", "seg-btn" + (on ? " is-on" : ""), label);
+  button.type = "button";
+  button.setAttribute("aria-pressed", String(on));
+  if (enabled) return button;
+  button.setAttribute("aria-disabled", "true");
+  button.classList.add("is-off");
+  const wrap = el("span", "tipped");
+  wrap.dataset.tip = why;
+  wrap.append(button);
+  button.wrap = wrap;
+  return button;
 }
 
 function copyText(text, button) {
@@ -159,29 +210,23 @@ function option(value, label, disabled = false) {
 
 // ---- insights: the speaking speed ------------------------------------------
 
+/// Words a minute, from what you said and how long you spoke. The arc is full
+/// at 200, which is about where very fast talkers sit.
 function renderInsights(next) {
   const i = next.insights;
   if (!i) return;
-  if (document.activeElement !== $("typing")) $("typing").value = String(i.typingWpm);
   $("stat-speaking").textContent = i.speakingWpm ? String(i.speakingWpm) : "–";
-  // The arc fills to 3× typing speed, which is about where fast talkers sit.
-  const fill = i.speakingWpm ? Math.min(100, (i.speakingWpm / (i.typingWpm * 3)) * 100) : 0;
+  const fill = i.speakingWpm ? Math.min(100, (i.speakingWpm / 200) * 100) : 0;
   $("gauge-fill").setAttribute("stroke-dasharray", `${fill} 100`);
   if (!i.speakingWpm) {
     $("stat-headline").textContent = "Dictate to see your speed";
     return;
   }
-  $("stat-headline").textContent = `${i.speedup.toFixed(1)}× faster than typing`;
+  $("stat-headline").textContent = `${i.speakingWpm} words a minute`;
   $("stat-detail").textContent =
-    `You speak ${i.speakingWpm} words a minute and type ${i.typingWpm}, over ${i.measured} ` +
-    `dictation${i.measured === 1 ? "" : "s"}. Measured on the raw transcript, before any rewriting.`;
+    `Across ${i.measured} dictation${i.measured === 1 ? "" : "s"}, measured on the raw transcript ` +
+    "before any rewriting, from the time you actually spoke.";
 }
-
-$("typing").addEventListener("change", (event) => {
-  invoke("set_typing_wpm", { wpm: Number(event.target.value) })
-    .then(refresh)
-    .catch(() => refresh());
-});
 
 // ---- dictionary ----------------------------------------------------------------
 
@@ -280,6 +325,7 @@ const SAMPLES = {
   excited: "Hey, are you free for lunch tomorrow? Let’s do 12 — that would be great!",
 };
 const BANNERS = {
+  all: ["This style applies everywhere", "Choosing one sets it for every kind of app that offers it."],
   personal: ["This style applies in personal messages", "WhatsApp, Messages, Telegram, Discord and the like."],
   work: ["This style applies in work messages", "Slack, Teams and the like."],
   email: ["This style applies in email", "Mail, Outlook, Gmail and the like."],
@@ -290,9 +336,14 @@ function renderStyle(next) {
   const box = $("processed");
   if (document.activeElement !== box) box.checked = Boolean(next.processed);
   const categories = next.categories || [];
-  if (!categories.find((c) => c.id === styleCategory)) styleCategory = "personal";
+  const all = { id: "all", label: "All", style: "", offered: (next.styles || []).map((style) => style.id) };
+  // "All" shows the style every kind of app agrees on, if they agree.
+  const chosen = new Set(categories.map((category) => category.style));
+  all.style = chosen.size === 1 ? [...chosen][0] : "";
+  const tabsList = [all, ...categories];
+  if (!tabsList.find((c) => c.id === styleCategory)) styleCategory = "all";
   $("style-tabs").replaceChildren(
-    ...categories.map((category) => {
+    ...tabsList.map((category) => {
       const button = el("button", "subtab" + (category.id === styleCategory ? " is-on" : ""), category.label);
       button.type = "button";
       button.addEventListener("click", () => {
@@ -302,33 +353,36 @@ function renderStyle(next) {
       return button;
     }),
   );
-  const current = categories.find((c) => c.id === styleCategory);
-  if (!current) return;
+  const current = tabsList.find((c) => c.id === styleCategory);
   const [title, detail] = BANNERS[current.id] || ["", ""];
-  const banner = $("style-banner");
-  banner.replaceChildren(el("strong", "", title), el("span", "", detail));
+  $("style-banner").replaceChildren(el("strong", "", title), el("span", "", detail));
+  // Only what the kind of app offers is shown: a style that does not suit it
+  // is absent, not greyed out.
   $("style-cards").replaceChildren(
-    ...(next.styles || []).map((style) => {
-      const offered = current.offered.includes(style.id);
-      const card = el(
-        "button",
-        "card-style" + (style.id === current.style ? " is-on" : "") + (offered ? "" : " is-off"),
-      );
-      card.type = "button";
-      card.disabled = !offered;
-      card.append(
-        el("span", "name", style.label),
-        el("span", "how", style.detail),
-        el("span", "sample", SAMPLES[style.id] || ""),
-      );
-      card.addEventListener("click", () => {
-        invoke("set_category_style", { category: current.id, style: style.id })
-          .then(refresh)
-          .catch(() => {});
-      });
-      return card;
-    }),
+    ...(next.styles || [])
+      .filter((style) => current.offered.includes(style.id))
+      .map((style) => {
+        const card = el("button", "card-style" + (style.id === current.style ? " is-on" : ""));
+        card.type = "button";
+        card.append(
+          el("span", "name", style.label),
+          el("span", "how", style.detail),
+          el("span", "sample", SAMPLES[style.id] || ""),
+        );
+        card.addEventListener("click", () => chooseStyle(current, style.id));
+        return card;
+      }),
   );
+}
+
+function chooseStyle(current, style) {
+  const targets =
+    current.id === "all"
+      ? (snapshot.categories || []).filter((category) => category.offered.includes(style))
+      : [current];
+  Promise.all(targets.map((category) => invoke("set_category_style", { category: category.id, style })))
+    .then(refresh)
+    .catch(() => refresh());
 }
 
 $("processed").addEventListener("change", (event) => {
@@ -371,92 +425,6 @@ $("input").addEventListener("change", (event) => {
 window.setInterval(() => {
   if (!document.hidden && tab === "settings") refresh();
 }, 2000);
-
-// ---- cloud providers -----------------------------------------------------------
-
-/// A provider added here is used straight from this Mac, so it works whether
-/// or not Meliora Desktop has one of its own.
-function renderCloud(next) {
-  const cloud = next.cloud;
-  if (!cloud) return;
-  for (const [id, key] of [["cloud-speech", "speech"], ["cloud-polish", "polish"]]) {
-    const select = $(id);
-    const sig = cloud.providers.map((p) => `${p.id}${p.hasKey}`).join("|");
-    if (select.dataset.sig !== sig) {
-      select.dataset.sig = sig;
-      select.replaceChildren(
-        option("", "Meliora"),
-        ...cloud.providers.map((p) =>
-          option(p.id, p.hasKey ? p.label : `${p.label} — add a key below`, !p.hasKey),
-        ),
-      );
-    }
-    if (document.activeElement !== select) select.value = cloud[key] || "";
-  }
-  const host = $("providers");
-  if (host.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
-  host.replaceChildren(...cloud.providers.map(providerCard));
-}
-
-function providerCard(provider) {
-  const card = el("div", "provider");
-  const head = el("div", "provider-head");
-  head.append(
-    el("strong", "", provider.label),
-    el("span", "state" + (provider.hasKey ? " ok" : ""), provider.hasKey ? "Key saved" : "No key yet"),
-  );
-  const grid = el("div", "provider-grid");
-  const key = el("input", "text-input key");
-  key.type = "password";
-  key.placeholder = provider.hasKey ? "Key saved — paste a new one to replace it" : "API key";
-  key.autocomplete = "off";
-  key.spellcheck = false;
-  const stt = el("input", "text-input");
-  stt.placeholder = `Speech model (${provider.defaultStt})`;
-  stt.value = provider.sttModel;
-  stt.spellcheck = false;
-  const chat = el("input", "text-input");
-  chat.placeholder = `Clean-up model (${provider.defaultChat})`;
-  chat.value = provider.chatModel;
-  chat.spellcheck = false;
-  grid.append(key, stt, chat);
-  const actions = el("div", "provider-actions");
-  const save = el("button", "solid", "Save");
-  save.type = "button";
-  save.addEventListener("click", () => {
-    const patch = { id: provider.id, sttModel: stt.value, chatModel: chat.value };
-    if (key.value.trim()) patch.key = key.value;
-    invoke("cloud_set_account", patch)
-      .then(refresh)
-      .catch((error) => {
-        $("cloud-note").textContent = String(error);
-        $("cloud-note").classList.add("bad");
-      });
-  });
-  actions.append(save);
-  if (provider.hasKey) {
-    const remove = el("button", "ghost", "Remove key");
-    remove.type = "button";
-    remove.addEventListener("click", () =>
-      invoke("cloud_set_account", { id: provider.id, key: "" }).then(refresh).catch(() => {}),
-    );
-    actions.append(remove);
-  }
-  card.append(head, grid, actions);
-  return card;
-}
-
-for (const [id, what] of [["cloud-speech", "speech"], ["cloud-polish", "polish"]]) {
-  $(id).addEventListener("change", (event) => {
-    invoke("cloud_choose", { what, id: event.target.value })
-      .then(refresh)
-      .catch((error) => {
-        $("cloud-note").textContent = String(error);
-        $("cloud-note").classList.add("bad");
-        refresh();
-      });
-  });
-}
 
 // ---- sections --------------------------------------------------------------------
 
@@ -647,10 +615,31 @@ function renderAi() {
 /// weights are doing on this Mac. A Whisper size is its own engine id
 /// (`whisper-cpp-small`), so the picker shows the engine and the size apart
 /// and stores whichever id the pair makes.
+/// An engine that can run now: available, and on this Mac. One that Meliora
+/// Desktop lists but has not downloaded, or cannot use (a cloud provider that
+/// was never added there), is not offered here at all.
+const engineReady = (row) => row.available !== false && (row.loaded || row.downloaded !== false);
+
+function usableEngines(engines, stored) {
+  return engines
+    .map((row) => {
+      if (row.id === "") return row;
+      const variants = (row.variants || []).filter((v) => engineReady(v) || v.id === stored);
+      const hasSizes = (row.variants || []).length > 0;
+      const usable = hasSizes ? row.available !== false && variants.length > 0 : engineReady(row);
+      if (!usable && row.id !== stored) return null;
+      return { ...row, variants: hasSizes ? variants : row.variants };
+    })
+    .filter(Boolean);
+}
+
 function renderEngines() {
-  const engines = (options && options.transcription && options.transcription.engines) || [];
-  const rows = engines.length ? engines : [{ id: "", label: "Meliora default", available: true }];
   const stored = ext.transcriptionEngine || "";
+  const engines = usableEngines(
+    (options && options.transcription && options.transcription.engines) || [],
+    stored,
+  );
+  const rows = engines.length ? engines : [{ id: "", label: "Meliora default", available: true }];
   const parent =
     rows.find((row) => row.id === stored) ||
     rows.find((row) => (row.variants || []).some((v) => v.id === stored)) ||
@@ -893,3 +882,18 @@ invoke("settings_snapshot").then((first) => {
   render(first);
   showTab(tab);
 }).catch(() => {});
+
+
+// ---- dark mode -----------------------------------------------------------------
+
+const THEME_KEY = "wisper.theme";
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $("theme").setAttribute("aria-checked", String(dark));
+}
+applyTheme(localStorage.getItem(THEME_KEY) === "dark");
+$("theme").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme !== "dark";
+  localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
+  applyTheme(dark);
+});
