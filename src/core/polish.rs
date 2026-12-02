@@ -238,13 +238,17 @@ Return only the finished text, with no quotes, labels or commentary.";
 pub fn processed_system(dictionary_hint: &str, app: &str, style: DictationStyle) -> String {
     let category = AppCategory::classify(app);
     let style = style.for_category(category);
-    let mut out = format!("{ASSISTANT_SYSTEM} {}", style.prompt());
+    let mut out = format!("{ASSISTANT_SYSTEM} {} {PLAIN_TEXT_RULE}", style.prompt());
     let hint = dictionary_hint.trim();
     if !hint.is_empty() {
         out.push_str(&format!(" {VOCABULARY_RULE} {hint}."));
     }
     out
 }
+
+/// Where the words land is a text box, not a renderer: nothing here may be
+/// Markdown. Said to the model, and enforced again by [plain_text].
+pub const PLAIN_TEXT_RULE: &str = "Write plain text only, as a person would type it into a message or document. Never use Markdown: no # headings, no ** or __ or * for emphasis, no backticks or code fences, no [text](link) links, no tables, no > quotes, no --- rules. Where the speaker lists things, use simple bullet points (\"• \") or numbers (\"1.\") on their own lines.";
 
 /// How the model is told to use the speaker's vocabulary. A bare "exact
 /// spellings" line left a mis-hearing alone: the model cannot know "Melura"
@@ -267,7 +271,7 @@ pub fn style_line(app: &str, style: &str) -> String {
 
 /// Build the full `system` field for the polish call.
 pub fn polish_system(dictionary_hint: &str, app: &str, style: &str) -> String {
-    let mut out = POLISH_SYSTEM.to_string();
+    let mut out = format!("{POLISH_SYSTEM} {PLAIN_TEXT_RULE}");
     let hint = dictionary_hint.trim();
     if !hint.is_empty() {
         out.push_str(&format!(" {VOCABULARY_RULE} {hint}."));
@@ -347,6 +351,105 @@ pub fn apply_vocabulary(text: &str, terms: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Takes Markdown out of a model's answer, keeping what it meant: list items
+/// become "• " bullets or stay numbered, emphasis and code lose their marks,
+/// links keep their words, and headings, quotes, rules and fences vanish.
+/// A model is told not to write Markdown, and this is for the times it does.
+pub fn plain_text(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for raw in text.lines() {
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        let mut line = raw.trim_end().to_string();
+        if !in_fence {
+            let t = line.trim_start();
+            // Rules and table separators.
+            if !t.is_empty() && t.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | '|' | ':' | ' ')) && t.chars().filter(|c| !c.is_whitespace()).count() >= 3 {
+                continue;
+            }
+            let indent = line.len() - t.len();
+            let mut body = t.to_string();
+            // Headings and quotes.
+            let hashes = body.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes) && body[hashes..].starts_with(' ') {
+                body = body[hashes..].trim_start().to_string();
+            }
+            while body.starts_with('>') {
+                body = body[1..].trim_start().to_string();
+            }
+            // Bullets.
+            for marker in ["- ", "* ", "+ "] {
+                if let Some(rest) = body.strip_prefix(marker) {
+                    body = format!("• {}", rest.trim_start());
+                    break;
+                }
+            }
+            line = format!("{}{}", " ".repeat(indent.min(4)), body);
+            // A table row keeps its words, spaced.
+            if line.contains(" | ") || line.trim_start().starts_with('|') {
+                line = line.replace('|', " ").split_whitespace().collect::<Vec<_>>().join("  ");
+            }
+        }
+        lines.push(strip_inline(&line));
+    }
+    let mut out = lines.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string()
+}
+
+/// Emphasis, code and links, within one line.
+fn strip_inline(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // [text](url) -> text
+        if c == '[' {
+            if let Some(close) = chars[i + 1..].iter().position(|c| *c == ']') {
+                let close = i + 1 + close;
+                if chars.get(close + 1) == Some(&'(') {
+                    if let Some(end) = chars[close + 2..].iter().position(|c| *c == ')') {
+                        out.extend(&chars[i + 1..close]);
+                        i = close + 2 + end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        // ** __ ~~ and backticks are marks, not words.
+        if (c == '*' || c == '_' || c == '~') && chars.get(i + 1) == Some(&c) {
+            i += 2;
+            continue;
+        }
+        if c == '`' {
+            i += 1;
+            continue;
+        }
+        // A lone * wrapping a word is emphasis; one standing apart is a bullet
+        // already handled, or a multiplication sign, which stays.
+        if c == '*' {
+            let before = i.checked_sub(1).map(|j| chars[j]);
+            let after = chars.get(i + 1).copied();
+            let wraps = after.is_some_and(|a| a.is_alphanumeric()) && before.map_or(true, |b| !b.is_alphanumeric())
+                || before.is_some_and(|b| b.is_alphanumeric()) && after.map_or(true, |a| !a.is_alphanumeric());
+            if wraps {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 fn near_miss(word: &str, term: &str) -> bool {
@@ -501,6 +604,29 @@ mod tests {
         let terms = vec!["Meliora".to_string(), "Liora".to_string()];
         let text = "the miller said memorial, liar, and later";
         assert_eq!(apply_vocabulary(text, &terms), text);
+    }
+
+    #[test]
+    fn markdown_becomes_plain_text_with_bullets_kept() {
+        let md = "## Plan\n\n**First**, do `this`.\n\n- one\n* two\n1. three\n\n> quoted\n---\nSee [the docs](https://x.y) now.\n\n```\ncode line\n```";
+        let plain = plain_text(md);
+        assert_eq!(
+            plain,
+            "Plan\n\nFirst, do this.\n\n• one\n• two\n1. three\n\nquoted\nSee the docs now.\n\ncode line"
+        );
+        assert!(!plain.contains('*') && !plain.contains('#') && !plain.contains('`'));
+    }
+
+    #[test]
+    fn plain_words_and_arithmetic_are_left_alone() {
+        let text = "Meet at 5 - 6 pm. It is 3 * 4 and snake_case stays.";
+        assert_eq!(plain_text(text), text);
+    }
+
+    #[test]
+    fn both_prompts_forbid_markdown() {
+        assert!(polish_system("", "Mail", "").contains("Never use Markdown"));
+        assert!(processed_system("", "Mail", DictationStyle::Formal).contains("Never use Markdown"));
     }
 
     #[test]
