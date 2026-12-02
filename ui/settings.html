@@ -10,10 +10,8 @@
     <main class="sheet">
       <aside class="side" id="side">
         <div class="brand" data-drag>
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M5 9v6M9 6v12M13 8v8M17 10v4M21 11v2" /></svg>
-          </span>
-          <span class="brand-name">Wispr</span>
+          <span class="wordmark" role="img" aria-label="Meliora"></span>
+          <span class="brand-sub">Wispr</span>
         </div>
         <nav class="tabs" aria-label="Sections">
           <button class="tab is-on" data-tab="home">
@@ -41,6 +39,11 @@
             Settings
           </button>
         </nav>
+        <button class="theme" id="theme" type="button" role="switch" aria-checked="false" aria-label="Dark mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" /></svg>
+          <span>Dark mode</span>
+          <span class="theme-track" aria-hidden="true"><span class="theme-knob"></span></span>
+        </button>
         <footer class="foot">
           <span class="status-line"><span class="dot" id="status-dot"></span><span id="status">Waiting for Meliora…</span></span>
           <span class="quiet" id="version"></span>
@@ -80,15 +83,6 @@
                 <h2 id="stat-headline">Dictate to see your speed</h2>
                 <p id="stat-detail">Speaking speed is the words you said divided by the time you spoke, measured on the raw transcript before any rewriting.</p>
               </div>
-            </div>
-            <div class="rows">
-              <label class="row field">
-                <span class="row-text">
-                  <span class="row-title">Your typing speed</span>
-                  <span class="row-detail">Words a minute. Wispr cannot see you type, so set yours; the average is 40.</span>
-                </span>
-                <input type="number" id="typing" class="number" min="5" max="300" step="1" aria-label="Typing speed in words per minute">
-              </label>
             </div>
           </section>
 
@@ -238,26 +232,6 @@
           </div>
 
           
-            <h2 class="section">Cloud providers</h2>
-            <div class="rows" id="cloud-choice">
-              <label class="row field">
-                <span class="row-text">
-                  <span class="row-title">Transcribe with</span>
-                  <span class="row-detail">Where your voice becomes words. Meliora keeps it on this Mac.</span>
-                </span>
-                <select id="cloud-speech" class="select" aria-label="Transcribe with"></select>
-              </label>
-              <label class="row field">
-                <span class="row-text">
-                  <span class="row-title">Clean up with</span>
-                  <span class="row-detail">Who formats and rewrites the words.</span>
-                </span>
-                <select id="cloud-polish" class="select" aria-label="Clean up with"></select>
-              </label>
-            </div>
-            <div class="providers" id="providers"></div>
-            <p class="note" id="cloud-note">Keys are kept on this Mac and sent only to the provider you add them for.</p>
-
             <h2 class="section">Data</h2>
             <div class="rows">
               <button class="row" id="clear-general" type="button">
