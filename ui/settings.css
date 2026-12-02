@@ -5,17 +5,39 @@
  * swap inside it. */
 
 :root {
+  --ink-rgb: 28 27 25;
   --paper: #fbfaf8;
   --wash-warm: #f3f1ec;
+  --card: #ffffff;
   --s-ink: #1c1b19;
-  --s-ink-2: #5b5852;
-  --s-ink-3: #8b8780;
-  --s-line: rgba(28, 27, 25, 0.09);
-  --s-line-2: rgba(28, 27, 25, 0.14);
-  --violet: #7c4dce;
+  --on-ink: #ffffff;
+  --s-ink-2: #55524c;
+  --s-ink-3: #6b675f;
+  --s-line: rgb(var(--ink-rgb) / 0.09);
+  --s-line-2: rgb(var(--ink-rgb) / 0.16);
+  --violet: #7347c6;
   --violet-wash: #f1ebfb;
-  --good: #2f9e6e;
-  --bad: #c2453b;
+  --good: #23805a;
+  --bad: #b73a30;
+  color-scheme: light;
+}
+
+/* Dark: the same sheet at night. Every colour below the sidebar comes from
+ * these, so the switch changes every panel at once. */
+html[data-theme="dark"] {
+  --ink-rgb: 255 255 255;
+  --paper: #1b1b1e;
+  --wash-warm: #121214;
+  --card: #242428;
+  --s-ink: #f3f2ef;
+  --on-ink: #151517;
+  --s-ink-2: #c3c0b8;
+  --s-ink-3: #a09c94;
+  --violet: #b59af5;
+  --violet-wash: #2c2540;
+  --good: #52c492;
+  --bad: #ff8f84;
+  color-scheme: dark;
 }
 
 html,
@@ -52,34 +74,30 @@ body {
 
 .brand {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 0 10px 22px;
+  gap: 5px;
+  padding: 2px 4px 24px;
 }
 
-.brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
+/* The Meliora wordmark takes the ink colour: its own shape is the mask, so it
+ * reads on the light sheet and the dark one alike. */
+.wordmark {
+  display: block;
+  width: 150px;
+  height: 16.4px;
   background: var(--s-ink);
-  color: #fff;
+  -webkit-mask: url("meliora-wordmark.png") center / contain no-repeat;
+  mask: url("meliora-wordmark.png") center / contain no-repeat;
 }
 
-.brand-mark svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.2;
-  stroke-linecap: round;
-}
-
-.brand-name {
-  font-size: 18px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
+.brand-sub {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--s-ink-3);
+  padding-left: 0.34em;
 }
 
 .tabs {
@@ -118,16 +136,16 @@ body {
 }
 
 .tab:hover {
-  background: rgba(28, 27, 25, 0.045);
+  background: rgb(var(--ink-rgb) / 0.045);
 }
 
 .tab.is-on {
-  background: rgba(28, 27, 25, 0.075);
+  background: rgb(var(--ink-rgb) / 0.075);
   font-weight: 560;
 }
 
 .foot {
-  margin-top: auto;
+  margin-top: 6px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -229,7 +247,7 @@ h1 {
 }
 
 .icon:hover {
-  background: rgba(28, 27, 25, 0.06);
+  background: rgb(var(--ink-rgb) / 0.06);
   color: var(--s-ink);
 }
 
@@ -240,7 +258,7 @@ h1 {
   padding: 2px 6px 26px 0;
   margin-right: -14px;
   scrollbar-width: thin;
-  scrollbar-color: rgba(28, 27, 25, 0.2) transparent;
+  scrollbar-color: rgb(var(--ink-rgb) / 0.2) transparent;
 }
 
 .panes::-webkit-scrollbar {
@@ -248,7 +266,7 @@ h1 {
 }
 
 .panes::-webkit-scrollbar-thumb {
-  background: rgba(28, 27, 25, 0.18);
+  background: rgb(var(--ink-rgb) / 0.18);
   border-radius: 5px;
   border: 2px solid transparent;
   background-clip: content-box;
@@ -293,7 +311,7 @@ h1 {
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--s-line);
   overflow: hidden;
 }
@@ -319,7 +337,7 @@ h1 {
 }
 
 button.row:hover {
-  background: rgba(28, 27, 25, 0.03);
+  background: rgb(var(--ink-rgb) / 0.03);
 }
 
 .row-text {
@@ -346,7 +364,7 @@ button.row:hover {
   border: 0;
   font: inherit;
   font-size: 12px;
-  color: #fff;
+  color: var(--on-ink);
   background: var(--s-ink);
   padding: 6px 12px;
   border-radius: 8px;
@@ -369,7 +387,7 @@ button.row:hover {
   font: inherit;
   font-size: 12.5px;
   color: var(--s-ink);
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--s-line-2);
   border-radius: 9px;
   padding: 7px 10px;
@@ -382,7 +400,7 @@ button.row:hover {
   width: 230px;
   max-width: 52%;
   background:
-    #fff
+    var(--card)
     url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%238b8780' stroke-width='1.4' fill='none' stroke-linecap='round'/></svg>")
     no-repeat right 11px center;
   padding-right: 28px;
@@ -419,11 +437,11 @@ button.row:hover {
 .solid {
   border: 0;
   background: var(--s-ink);
-  color: #fff;
+  color: var(--on-ink);
 }
 
 .solid:hover {
-  background: #34322e;
+  background: rgb(var(--ink-rgb) / 0.82);
 }
 
 .solid:disabled {
@@ -432,12 +450,12 @@ button.row:hover {
 
 .ghost {
   border: 1px solid var(--s-line-2);
-  background: #fff;
+  background: var(--card);
   color: var(--s-ink);
 }
 
 .ghost:hover {
-  background: rgba(28, 27, 25, 0.04);
+  background: rgb(var(--ink-rgb) / 0.04);
 }
 
 .bar {
@@ -452,7 +470,7 @@ button.row:hover {
   width: 38px;
   height: 23px;
   border-radius: 12px;
-  background: rgba(28, 27, 25, 0.2);
+  background: rgb(var(--ink-rgb) / 0.2);
   position: relative;
   cursor: pointer;
   transition: background 160ms ease;
@@ -466,7 +484,7 @@ button.row:hover {
   width: 19px;
   height: 19px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
   transition: transform 160ms ease;
 }
@@ -488,7 +506,7 @@ button.row:hover {
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--s-ink-3);
-  background: rgba(28, 27, 25, 0.025);
+  background: rgb(var(--ink-rgb) / 0.025);
   border-bottom: 1px solid var(--s-line);
 }
 
@@ -546,7 +564,7 @@ button.row:hover {
 }
 
 .item .act:hover {
-  background: rgba(28, 27, 25, 0.06);
+  background: rgb(var(--ink-rgb) / 0.06);
   color: var(--s-ink);
 }
 
@@ -589,7 +607,7 @@ button.row:hover {
   padding: 24px 28px;
   margin-bottom: 14px;
   border-radius: 14px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--s-line);
 }
 
@@ -613,7 +631,7 @@ button.row:hover {
 }
 
 .gauge-track {
-  stroke: rgba(28, 27, 25, 0.08);
+  stroke: rgb(var(--ink-rgb) / 0.08);
 }
 
 .gauge-fill {
@@ -691,7 +709,7 @@ button.row:hover {
   padding: 18px 22px;
   margin-bottom: 14px;
   border-radius: 14px;
-  color: #fff;
+  color: var(--on-ink);
   background: linear-gradient(120deg, #3b2a55, #6d4a3a 60%, #8d6a4b);
 }
 
@@ -723,7 +741,7 @@ button.row:hover {
   font: inherit;
   padding: 14px 14px 12px;
   border-radius: 12px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--s-line-2);
   cursor: default;
   transition: border-color 140ms ease, box-shadow 140ms ease;
@@ -772,7 +790,7 @@ button.row:hover {
 
 .provider {
   border-radius: 12px;
-  background: #fff;
+  background: var(--card);
   border: 1px solid var(--s-line);
   padding: 14px 16px;
 }
@@ -831,7 +849,7 @@ button.row:hover {
   line-height: 1;
   padding: 4px 8px;
   border-radius: 999px;
-  background: rgba(28, 27, 25, 0.06);
+  background: rgb(var(--ink-rgb) / 0.06);
   color: var(--s-ink-2);
   white-space: nowrap;
 }
@@ -868,4 +886,179 @@ button.row:hover {
   margin-left: 2px;
   padding: 2px 5px;
   font-size: 9.5px;
+}
+
+/* ---- dark mode switch ---------------------------------------------------- */
+
+.theme {
+  appearance: none;
+  border: 0;
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--s-ink);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: default;
+  transition: background 140ms ease;
+}
+
+.theme:hover {
+  background: rgb(var(--ink-rgb) / 0.045);
+}
+
+.theme svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+}
+
+.theme span:nth-child(2) {
+  flex: 1;
+}
+
+.theme-track {
+  position: relative;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: rgb(var(--ink-rgb) / 0.22);
+  transition: background 200ms ease;
+}
+
+.theme-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.theme[aria-checked="true"] .theme-track {
+  background: var(--violet);
+}
+
+.theme[aria-checked="true"] .theme-knob {
+  transform: translateX(12px);
+}
+
+.foot {
+  margin-top: 6px;
+  border-top: 1px solid var(--s-line);
+  padding-top: 12px;
+}
+
+/* ---- raw | polished ------------------------------------------------------- */
+
+.seg {
+  flex: none;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: rgb(var(--ink-rgb) / 0.07);
+}
+
+.seg-btn {
+  appearance: none;
+  border: 0;
+  font: inherit;
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--s-ink-2);
+  cursor: default;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.seg-btn.is-on {
+  background: var(--card);
+  color: var(--s-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.seg-btn.is-off {
+  opacity: 0.45;
+}
+
+/* A greyed-out control still answers a hover: the reason it is unavailable. */
+.tipped {
+  position: relative;
+  display: inline-flex;
+}
+
+.tipped::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: 250px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--s-ink);
+  color: var(--on-ink);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: normal;
+  text-align: left;
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 5;
+}
+
+.tipped:hover::after {
+  opacity: 1;
+  transform: none;
+  transition-delay: 160ms;
+}
+
+/* ---- motion --------------------------------------------------------------- */
+
+.pane:not(.hidden) {
+  animation: pane-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.sheet,
+.main,
+.rows,
+.list-card,
+.card-style,
+.provider,
+.select,
+.number,
+.text-input {
+  transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane:not(.hidden) {
+    animation: none;
+  }
+  * {
+    transition-duration: 1ms !important;
+  }
 }
