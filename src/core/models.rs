@@ -261,6 +261,39 @@ pub fn write_typing_wpm(store: &Path, wpm: u32) -> Result<(), String> {
     write_key(store, "typingWpm", Value::from(wpm))
 }
 
+/// The voice chosen for one kind of app. Falls back to the single style an
+/// earlier build kept, then to formal; a style the category does not offer
+/// is casual, as everywhere.
+pub fn read_category_style(
+    store: &Path,
+    category: crate::core::polish::AppCategory,
+) -> crate::core::polish::DictationStyle {
+    use crate::core::polish::DictationStyle;
+    let chosen = read_key(store, "categoryStyles")
+        .and_then(|map| map.get(category.id()).and_then(|id| id.as_str().map(str::to_string)))
+        .and_then(|id| DictationStyle::parse(&id))
+        .or_else(|| DictationStyle::parse(&read_style(store)))
+        .unwrap_or(DictationStyle::Formal);
+    chosen.for_category(category)
+}
+
+pub fn write_category_style(
+    store: &Path,
+    category: crate::core::polish::AppCategory,
+    style: &str,
+) -> Result<(), String> {
+    let parsed = crate::core::polish::DictationStyle::parse(style)
+        .ok_or_else(|| format!("no dictation style \"{style}\""))?;
+    if !parsed.available_in(category) {
+        return Err(format!("{} is not offered for {}.", parsed.label(), category.label()));
+    }
+    let mut map = read_key(store, "categoryStyles")
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    map.insert(category.id().to_string(), Value::String(style.to_string()));
+    write_key(store, "categoryStyles", Value::Object(map))
+}
+
 fn read_key(store: &Path, key: &str) -> Option<Value> {
     let raw = std::fs::read_to_string(settings_path(store)).ok()?;
     serde_json::from_str::<Value>(&raw).ok()?.get(key).cloned()
