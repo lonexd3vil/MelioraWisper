@@ -216,10 +216,7 @@ impl DictationManager {
                 continue;
             };
             this.chunks_in_flight.fetch_add(1, Ordering::SeqCst);
-            let selected = crate::core::models::read_stt_model(&this.store);
-            let model = (!selected.trim().is_empty()).then_some(selected.as_str());
-            let answer =
-                Bridge::connect(&this.data_root).and_then(|bridge| bridge.transcribe(&wav, model));
+            let answer = this.transcribe(&wav);
             match answer {
                 Ok(text) => {
                     let trimmed = text.trim().to_string();
@@ -341,17 +338,12 @@ impl DictationManager {
     /// Transcribe the paused take, if there is one. Used by the release, which
     /// wants the words in flight before it knows whether it needs them.
     fn transcribe_paused(&self) -> Option<Result<String, BridgeError>> {
-        let selected = crate::core::models::read_stt_model(&self.store);
         // Realtime: the phrases already hold every word up to the boundary, so
         // only the open tail is left to transcribe. Any gap in the phrase log
         // falls back to the whole take below.
         if self.settle_chunks() && self.realtime_text(None).is_some() {
             let tail = match self.recorder.tail_wav() {
-                Some(wav) => Bridge::connect(&self.data_root)
-                    .and_then(|bridge| {
-                        bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
-                    })
-                    .ok(),
+                Some(wav) => self.transcribe(&wav).ok(),
                 None => Some(String::new()),
             };
             if let Some(text) = tail.and_then(|tail| self.realtime_text(Some(tail.trim()))) {
@@ -359,9 +351,19 @@ impl DictationManager {
             }
         }
         let wav = self.recorder.paused_wav()?;
-        Some(Bridge::connect(&self.data_root).and_then(|bridge| {
-            bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
-        }))
+        Some(self.transcribe(&wav))
+    }
+
+    /// The words of a finished clip, from the cloud provider chosen in
+    /// Settings or, by default, from Meliora Desktop.
+    fn transcribe(&self, wav: &[u8]) -> Result<String, BridgeError> {
+        if let Some(route) = crate::core::cloud::speech(&self.store) {
+            return route.transcribe(wav).map_err(BridgeError::Malformed);
+        }
+        let selected = crate::core::models::read_stt_model(&self.store);
+        Bridge::connect(&self.data_root).and_then(|bridge| {
+            bridge.transcribe(wav, (!selected.is_empty()).then_some(selected.as_str()))
+        })
     }
 
     /// Finish the turn [epoch] started: the words, then `on_final`.
@@ -404,10 +406,7 @@ impl DictationManager {
                     };
                     let microphone = stopping.elapsed();
                     let transcribing = Instant::now();
-                    let selected = crate::core::models::read_stt_model(&this.store);
-                    let result = Bridge::connect(&this.data_root).and_then(|bridge| {
-                        bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
-                    });
+                    let result = this.transcribe(&wav);
                     // One line per turn: the microphone hand-back and the
                     // desktop's transcription, which are the two stages that
                     // never involve the pill. Polish logs its own, and the paste
@@ -448,17 +447,11 @@ impl DictationManager {
                     drop(chunks);
                     // The words after the last phrase boundary were never in a
                     // phrase; without them a long take lost its last sentence.
-                    let selected = crate::core::models::read_stt_model(&this.store);
-                    if let Some(tail) = this.recorder.tail_wav().and_then(|wav| {
-                        Bridge::connect(&this.data_root)
-                            .and_then(|bridge| {
-                                bridge.transcribe(
-                                    &wav,
-                                    (!selected.is_empty()).then_some(selected.as_str()),
-                                )
-                            })
-                            .ok()
-                    }) {
+                    if let Some(tail) = this
+                        .recorder
+                        .tail_wav()
+                        .and_then(|wav| this.transcribe(&wav).ok())
+                    {
                         parts.push(tail);
                     }
                     let text = crate::core::inserter::combine_chunks(&parts);
@@ -630,10 +623,7 @@ impl DictationManager {
         (self.sink)(UiEvent::Dictation(DictationEvent::Restored));
         let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let selected = crate::core::models::read_stt_model(&this.store);
-            let result = Bridge::connect(&this.data_root).and_then(|bridge| {
-                bridge.transcribe(&wav, (!selected.is_empty()).then_some(selected.as_str()))
-            });
+            let result = this.transcribe(&wav);
             match result {
                 Ok(text) => this.on_final(text, this.target(), false),
                 Err(error) => {
@@ -976,10 +966,8 @@ impl Worker {
         // the chosen voice, and always runs, whatever the formatting toggle says.
         let processed = crate::core::models::read_processed(&self.store);
         let system = if processed {
-            let style = crate::core::polish::DictationStyle::parse(
-                &crate::core::models::read_style(&self.store),
-            )
-            .unwrap_or(crate::core::polish::DictationStyle::Formal);
+            let category = crate::core::polish::AppCategory::classify(&app);
+            let style = crate::core::models::read_category_style(&self.store, category);
             crate::core::polish::processed_system(&dictionary_hint(&pairs, 40), &app, style)
         } else {
             let settings = load_app_style(&self.store, &app);
@@ -993,7 +981,22 @@ impl Worker {
         // spoken and no Brain pass runs at all.
         let format = processed || crate::core::models::read_format_transcripts(&self.store);
         let polishing = Instant::now();
-        let (polished, fallback) = if format {
+        let cloud_polish = if format {
+            crate::core::cloud::polish(&self.store)
+        } else {
+            None
+        };
+        let (polished, fallback) = if let Some(route) = cloud_polish {
+            // A cloud provider chosen in Settings cleans the words up; if it
+            // fails the dictation still goes in, cleaned by the dictionary only.
+            match route.chat(&system, &deterministic) {
+                Ok(reply) => (reply.trim().to_string(), false),
+                Err(error) => {
+                    eprintln!("meliora-wisper: cloud polish failed: {error}");
+                    (deterministic.clone(), true)
+                }
+            }
+        } else if format {
             match Bridge::connect(&self.data_root) {
                 Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
                     Ok(reply) => {
