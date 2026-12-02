@@ -20,8 +20,8 @@ const resultText = document.getElementById("result-text");
 const resultHint = document.getElementById("result-hint");
 const resultCopy = document.getElementById("result-copy");
 
-const REST = { width: 68, height: 20 };
-const HOVER = { width: 212, height: 34 };
+const REST = { width: 56, height: 18 };
+const HOVER = { width: 136, height: 36 };
 const LIVE = { width: 360, height: 75 };
 // The live card is its controls (59) plus the transcript: one line to three
 // lines tall, then the transcript scrolls instead of the card growing.
@@ -135,8 +135,8 @@ function rounded(index) {
 /// Deep teal for the low bands, pale mint for the bright ones; a rising pitch
 /// brightens the same column.
 function barColor(tone) {
-  const low = [44, 116, 102];
-  const high = [206, 255, 240];
+  const low = [118, 122, 133];
+  const high = [244, 245, 250];
   const mix = (a, b) => Math.round(a + (b - a) * tone);
   return `rgb(${mix(low[0], high[0])}, ${mix(low[1], high[1])}, ${mix(low[2], high[2])})`;
 }
@@ -178,7 +178,7 @@ function drawBars(ctx, width, height) {
   // A hairline baseline the bars grow out of, so a quiet room still reads as
   // an instrument and not as an empty box.
   ctx.globalAlpha = 0.16;
-  ctx.fillStyle = "rgb(143, 227, 198)";
+  ctx.fillStyle = "rgb(232, 234, 241)";
   ctx.fillRect(0, middle - 0.5, width, 1);
 
   for (let i = 0; i < COLUMNS; i += 1) {
@@ -198,7 +198,7 @@ function drawBars(ctx, width, height) {
     gradient.addColorStop(1, barColor(Math.min(1, tone + 0.25)));
     ctx.fillStyle = gradient;
     if (live > 0) {
-      ctx.shadowColor = "rgba(143, 227, 198, 0.55)";
+      ctx.shadowColor = "rgba(255, 255, 255, 0.3)";
       ctx.shadowBlur = 9 * live;
     } else {
       ctx.shadowBlur = 0;
@@ -221,7 +221,7 @@ function drawDots(ctx, width, height, now) {
     const lift = Math.max(0, Math.sin(phase * Math.PI * 2)) * 2.4;
     const radius = 2.4 + Math.max(0, Math.sin(phase * Math.PI * 2)) * 0.9;
     ctx.globalAlpha = 0.4 + 0.6 * Math.max(0, Math.sin(phase * Math.PI * 2));
-    ctx.fillStyle = "rgb(143, 227, 198)";
+    ctx.fillStyle = "rgb(232, 234, 241)";
     ctx.beginPath();
     ctx.arc(width / 2 + (k - 1) * spacing, middle - lift, radius, 0, Math.PI * 2);
     ctx.fill();
@@ -235,7 +235,7 @@ function drawIdle(ctx, width, height, now) {
   const middle = height / 2;
   const breathe = 0.5 + 0.5 * Math.sin(now / 900);
   const span = Math.min(width * 0.4, 54);
-  ctx.strokeStyle = "rgba(143, 227, 198, 0.5)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
   ctx.lineWidth = 1.6;
   ctx.lineCap = "round";
   ctx.beginPath();
@@ -630,6 +630,25 @@ listen("wisper://hover", (e) => {
     }, 180);
   }
 });
+// The pointer, from the native side, in the page's own coordinates. Hover is
+// decided here by hit-testing, not by CSS :hover: the pill is a non-activating
+// window and WebKit does not always send the moves that keep :hover current, so
+// going from one button to another and back could leave the wrong one lit.
+let hot = null;
+const HOT = ".option, .verb, .ring, .copy, .undo-button";
+function setHot(next) {
+  if (next === hot) return;
+  if (hot) hot.classList.remove("is-hot");
+  hot = next;
+  if (hot) hot.classList.add("is-hot");
+}
+listen("wisper://pointer", (e) => {
+  const { x, y } = e.payload;
+  if (x < 0) return setHot(null);
+  const target = document.elementFromPoint(x, y);
+  setHot(target ? target.closest(HOT) : null);
+});
+
 listen("wisper://notice", (e) => showNotice(e.payload.text, !!e.payload.bad));
 
 invoke("ready")
