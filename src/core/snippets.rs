@@ -9,14 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::restrict_file;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snippet {
     pub trigger: String,
     pub body: String,
 }
 
 pub struct Snippets {
-    rows: Vec<Snippet>,
+    pub rows: Vec<Snippet>,
+    path: std::path::PathBuf,
 }
 
 impl Snippets {
@@ -31,7 +32,42 @@ impl Snippets {
             let _ = std::fs::write(&path, "[]");
             restrict_file(&path);
         }
-        Self { rows }
+        Self { rows, path }
+    }
+
+    /// Adds a snippet; saying the same trigger again replaces its text.
+    pub fn add(&mut self, trigger: &str, body: &str) -> Result<(), String> {
+        let (trigger, body) = (trigger.trim(), body.trim());
+        if trigger.is_empty() || body.is_empty() {
+            return Err("A snippet needs a word to say and the text to paste.".into());
+        }
+        match self
+            .rows
+            .iter_mut()
+            .find(|row| row.trigger.eq_ignore_ascii_case(trigger))
+        {
+            Some(row) => row.body = body.to_string(),
+            None => self.rows.push(Snippet {
+                trigger: trigger.to_string(),
+                body: body.to_string(),
+            }),
+        }
+        self.save();
+        Ok(())
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.rows.len() {
+            self.rows.remove(index);
+            self.save();
+        }
+    }
+
+    fn save(&self) {
+        if let Ok(raw) = serde_json::to_string_pretty(&self.rows) {
+            let _ = std::fs::write(&self.path, raw);
+            restrict_file(&self.path);
+        }
     }
 
     /// Pairs for `polish::expand_snippet`, in file order.
@@ -52,6 +88,20 @@ mod tests {
     #[test]
     fn an_empty_store_loads_no_snippets() {
         let dir = tempfile::tempdir().unwrap();
+        assert!(Snippets::load(dir.path()).pairs().is_empty());
+    }
+
+    #[test]
+    fn adding_replaces_the_same_trigger_and_survives_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut snippets = Snippets::load(dir.path());
+        snippets.add("addr", "1 Loop").unwrap();
+        snippets.add("ADDR", "2 Loop").unwrap();
+        assert!(snippets.add("", "x").is_err());
+        let again = Snippets::load(dir.path());
+        assert_eq!(again.pairs(), [("addr".to_string(), "2 Loop".to_string())]);
+        let mut again = again;
+        again.remove(0);
         assert!(Snippets::load(dir.path()).pairs().is_empty());
     }
 
