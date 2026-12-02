@@ -101,6 +101,8 @@ pub struct DictationManager {
     /// The turn was hands-free at some point: it is a long dictation however
     /// short the final stretch was.
     was_hands_free: AtomicBool,
+    /// How long the last take was spoken, fixed at the stop.
+    take_seconds: Mutex<f32>,
     /// A cancelled long take: its whole recording, kept briefly for Undo.
     stash: Mutex<Option<(u64, Vec<u8>)>>,
 }
@@ -132,6 +134,7 @@ impl DictationManager {
             press_started: Mutex::new(None),
             ignore_release: AtomicBool::new(false),
             was_hands_free: AtomicBool::new(false),
+            take_seconds: Mutex::new(0.0),
             stash: Mutex::new(None),
         }
     }
@@ -702,6 +705,15 @@ impl DictationManager {
             .unwrap_or_else(|error| error.into_inner());
         if at.is_none() {
             *at = Some(Instant::now());
+            // The take's length is fixed here, at the stop, so the polish and
+            // the paste that follow cannot count as speaking.
+            let spoken = self
+                .press_started
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map(|start| start.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            *self.take_seconds.lock().unwrap_or_else(|e| e.into_inner()) = spoken;
         }
     }
 
@@ -923,6 +935,11 @@ impl DictationManager {
             .unwrap_or(0)
     }
 
+    /// Seconds the last take was spoken.
+    pub fn take_seconds(&self) -> f32 {
+        *self.take_seconds.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn is_current(&self, generation: u64) -> bool {
         *self.generation.lock().unwrap() == generation
     }
@@ -1051,6 +1068,7 @@ impl Worker {
                     fallback,
                     chunked,
                     long,
+                    seconds: self.manager.take_seconds(),
                 }));
             }
             InsertPlan::Skip => {
