@@ -46,6 +46,13 @@ const SETTINGS: &str = "settings";
 
 /// The gap above the Dock, and what to assume when the host cannot measure it.
 const GAP_ABOVE_DOCK: f32 = 10.;
+/// The pill's window on a Mac: one fixed transparent stage, bigger than the
+/// largest card plus the microphone pill. The card animates inside it, so no
+/// shape change ever resizes the native frame mid-animation.
+#[cfg(target_os = "macos")]
+const STAGE: (f64, f64) = (480., 300.);
+#[cfg(not(target_os = "macos"))]
+const STAGE: (f64, f64) = (68., 20.);
 
 /// The card's largest corner: the notice, before the text size is applied.
 const MENU_WIDTH: f64 = 232.;
@@ -217,7 +224,7 @@ fn main() {
 fn open_pill(handle: &AppHandle, wisper: &Arc<Wisper>) {
     let built = WebviewWindowBuilder::new(handle, PILL, WebviewUrl::App("index.html".into()))
         .title("MelioraWisper")
-        .inner_size(68., 20.)
+        .inner_size(STAGE.0, STAGE.1)
         .transparent(true)
         .decorations(false)
         .resizable(false)
@@ -244,7 +251,10 @@ fn open_pill(handle: &AppHandle, wisper: &Arc<Wisper>) {
     // vanishes when the person switches windows is not a pill you can use.
     let _ = window.set_visible_on_all_workspaces(true);
     let _ = window.set_always_on_top(true);
-    place(&window, 68., 20.);
+    place(&window, STAGE.0, STAGE.1);
+    // The stage is mostly empty: it takes the pointer only over the card.
+    #[cfg(target_os = "macos")]
+    let _ = window.set_ignore_cursor_events(true);
     let _ = window.show();
     let _ = wisper;
 }
@@ -462,15 +472,34 @@ fn ready(window: WebviewWindow, wisper: tauri::State<'_, Arc<Wisper>>) -> serde_
     // the poll has been running since setup, and its first `true` was emitted
     // before anything was listening. Answering the question here is what makes
     // the first hover of a session work, rather than the second.
-    let hover = host_window(&window)
-        .and_then(host::pointer_inside)
-        .unwrap_or(false);
+    let hover = hover_now(
+        &window,
+        wisper.card_size.lock().map(|s| *s).unwrap_or((68., 20.)),
+    );
     json!({
         "hotkey": wisper.hotkey.lock().map(|label| label.clone()).unwrap_or_default(),
         "scale": wisper.text_scale,
         "version": env!("CARGO_PKG_VERSION"),
         "hover": hover,
     })
+}
+
+/// Whether the pointer is on the pill right now. On a Mac that is the card
+/// inside the stage (with a little slack, so the small resting pill is easy to
+/// find); elsewhere the window is the card.
+fn hover_now(window: &WebviewWindow, card: (f64, f64)) -> bool {
+    let Some(native) = host_window(window) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        host::pointer_in_card(native, card.0, card.1, 9.).unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = card;
+        host::pointer_inside(native).unwrap_or(false)
+    }
 }
 
 /// The page measured its card and asks the window to be exactly that.
@@ -481,7 +510,12 @@ fn card(window: WebviewWindow, width: f64, height: f64, wisper: tauri::State<'_,
     if let Ok(mut size) = wisper.card_size.lock() {
         *size = (width, height);
     }
+    // On a Mac the window is the fixed stage and the size only says where the
+    // card is, for the pointer test. Elsewhere the window is the card.
+    #[cfg(not(target_os = "macos"))]
     resize(&window, width, height);
+    #[cfg(target_os = "macos")]
+    let _ = &window;
 }
 
 /// One gesture from the card: a click, a key, or the menu.
@@ -1035,43 +1069,89 @@ fn spawn_hover_poll(handle: AppHandle) {
     std::thread::Builder::new()
         .name("wisper-hover".into())
         .spawn(move || {
+            #[cfg(not(target_os = "macos"))]
             let mut last: Option<bool> = None;
+            #[cfg(target_os = "macos")]
+            let mut last_over: Option<bool> = None;
+            #[cfg(target_os = "macos")]
+            let mut last_here: Option<(f64, f64)> = None;
             // The display the pill is sitting on, so a pointer that wanders to
             // another screen moves it once rather than on every frame.
             let mut last_monitor: Option<(i32, i32, u32, u32)> = None;
             loop {
-                std::thread::sleep(Duration::from_millis(33));
+                std::thread::sleep(Duration::from_millis(16));
                 let Some(window) = handle.get_webview_window(PILL) else {
                     continue;
                 };
                 let native = host_window(&window);
+                #[cfg(target_os = "macos")]
+                {
+                    let card = handle
+                        .state::<Arc<Wisper>>()
+                        .card_size
+                        .lock()
+                        .map(|size| *size)
+                        .unwrap_or((68., 20.));
+                    let over = hover_now(&window, card);
+                    if last_over != Some(over) {
+                        last_over = Some(over);
+                        // Mouse events pass through the empty stage and are taken
+                        // only over the card.
+                        let _ = window.set_ignore_cursor_events(!over);
+                        let _ = handle.emit("wisper://hover", over);
+                    }
+                    // Where the pointer is on the card, for the page's own hit
+                    // test. Sent while it is over the card and once when it
+                    // leaves, so no element is left lit.
+                    let here = if over {
+                        native
+                            .and_then(host::pointer_local)
+                            .map(|(x, y)| ((x * 2.).round() / 2., (y * 2.).round() / 2.))
+                    } else {
+                        None
+                    };
+                    if here != last_here {
+                        last_here = here;
+                        let (x, y) = here.unwrap_or((-1., -1.));
+                        let _ = handle.emit("wisper://pointer", json!({ "x": x, "y": y }));
+                    }
+                    if over {
+                        continue;
+                    }
+                }
                 // The pointer is asked about from the host whenever it can
                 // answer, because Tauri's own numbers mix spaces: the window
                 // origin is in backing pixels while macOS reports the cursor in
                 // points, so on a Retina display the two never overlapped and
                 // the pill could not be hovered at all. The host compares its
                 // own frame with its own cursor, which cannot disagree.
-                let inside = match native.and_then(host::pointer_inside) {
-                    Some(inside) => inside,
-                    None => match (
-                        window.outer_position(),
-                        window.outer_size(),
-                        handle.cursor_position(),
-                    ) {
-                        (Ok(position), Ok(size), Ok(cursor)) => host::inside_rect(
-                            f64::from(position.x),
-                            f64::from(position.y),
-                            f64::from(size.width),
-                            f64::from(size.height),
-                            cursor.x,
-                            cursor.y,
-                        ),
-                        _ => continue,
-                    },
-                };
-                if last != Some(inside) {
-                    last = Some(inside);
-                    let _ = handle.emit("wisper://hover", inside);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let inside = match native.and_then(host::pointer_inside) {
+                        Some(inside) => inside,
+                        None => match (
+                            window.outer_position(),
+                            window.outer_size(),
+                            handle.cursor_position(),
+                        ) {
+                            (Ok(position), Ok(size), Ok(cursor)) => host::inside_rect(
+                                f64::from(position.x),
+                                f64::from(position.y),
+                                f64::from(size.width),
+                                f64::from(size.height),
+                                cursor.x,
+                                cursor.y,
+                            ),
+                            _ => continue,
+                        },
+                    };
+                    if last != Some(inside) {
+                        last = Some(inside);
+                        let _ = handle.emit("wisper://hover", inside);
+                    }
+                    if inside {
+                        continue;
+                    }
                 }
 
                 // Follow the pointer's display. The pill lives above every app,
@@ -1080,9 +1160,6 @@ fn spawn_hover_poll(handle: AppHandle) {
                 // there. Hovering is left alone: the window is under the cursor
                 // then, and moving it would chase the pointer that is opening
                 // it.
-                if inside {
-                    continue;
-                }
                 // The display under the pointer, again from the host when it
                 // will say: `monitor_from_point` takes the same points-vs-pixels
                 // cursor that the hit test used to get wrong, and a display
@@ -1116,12 +1193,16 @@ fn spawn_hover_poll(handle: AppHandle) {
                     continue;
                 }
                 last_monitor = Some(key);
-                let (width, height) = handle
-                    .state::<Arc<Wisper>>()
-                    .card_size
-                    .lock()
-                    .map(|size| *size)
-                    .unwrap_or((68., 20.));
+                let (width, height) = if cfg!(target_os = "macos") {
+                    STAGE
+                } else {
+                    handle
+                        .state::<Arc<Wisper>>()
+                        .card_size
+                        .lock()
+                        .map(|size| *size)
+                        .unwrap_or((68., 20.))
+                };
                 // The card shape is re-applied on the way over: a display at
                 // a different scale factor would otherwise draw the same card
                 // larger or smaller than the one the page measured. AppKit's
