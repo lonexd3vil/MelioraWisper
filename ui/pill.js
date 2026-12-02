@@ -22,7 +22,7 @@ const resultCopy = document.getElementById("result-copy");
 const hint = document.querySelector(".transcript .hint");
 
 const REST = { width: 56, height: 18 };
-const HOVER = { width: 136, height: 36 };
+const HOVER = { width: 88, height: 38 };
 const LIVE = { width: 360, height: 75 };
 // The live card is its controls (59) plus the transcript: one line to three
 // lines tall, then the transcript scrolls instead of the card growing.
@@ -414,6 +414,7 @@ function render() {
   card.style.setProperty("--w", `${target.width}px`);
   card.style.setProperty("--h", `${target.height}px`);
   card.dataset.shape = shape;
+  if (shape !== "hover") tip.classList.remove("is-on");
   card.dataset.hover = state.hover ? "on" : "off";
   card.dataset.ready = state.ready ? "on" : "off";
   card.dataset.speech = state.speech ? "on" : "off";
@@ -741,6 +742,28 @@ function setHot(next) {
   if (hot) hot.classList.remove("is-hot");
   hot = next;
   if (hot) hot.classList.add("is-hot");
+  showTip(hot);
+}
+
+// The name of the button under the pointer, in a small tag above the card.
+let hotkeyName = "fn";
+const tip = document.getElementById("tip");
+const tipText = document.getElementById("tip-text");
+const tipKey = document.getElementById("tip-key");
+function showTip(button) {
+  const verb = button && state.shape === "hover" ? button.dataset.verb : "";
+  if (verb === "dictate") {
+    tipText.textContent = "Dictate";
+    tipKey.textContent = hotkeyName;
+    tipKey.hidden = !hotkeyName;
+  } else if (verb === "settings") {
+    tipText.textContent = "Settings";
+    tipKey.hidden = true;
+  } else {
+    tip.classList.remove("is-on");
+    return;
+  }
+  tip.classList.add("is-on");
 }
 listen("wisper://pointer", (e) => {
   const { x, y } = e.payload;
@@ -755,6 +778,7 @@ invoke("ready")
   .then((info) => {
     state.scale = info.scale || 1;
     state.hover = !!info.hover;
+    hotkeyName = info.hotkey || "fn";
     document.documentElement.style.setProperty("--text-scale", String(state.scale));
     noticeText.style.fontSize = `${11 * state.scale}px`;
     render();
