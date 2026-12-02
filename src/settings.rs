@@ -70,13 +70,44 @@ pub struct Snapshot {
     pub styles: Vec<StyleRow>,
     /// The microphones, the system's current input marked.
     pub inputs: Vec<crate::inputs::InputRow>,
-    /// What has been dictated, counted from the saved history.
-    pub dictations: usize,
-    pub words: usize,
-    /// Speaking speed against typing speed, and when today's dictations cluster.
+    /// Speaking speed against typing speed.
     pub insights: crate::core::insights::Insights,
-    /// Today's summary as last written, possibly stale.
-    pub summary: crate::core::insights::Summary,
+    pub dictionary: crate::core::dictionary::Dictionary,
+    pub snippets: Vec<crate::core::snippets::Snippet>,
+    pub categories: Vec<CategoryRow>,
+    pub cloud: CloudView,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryRow {
+    pub id: String,
+    pub label: String,
+    /// The chosen style id for this kind of app.
+    pub style: String,
+    /// The styles this kind of app offers.
+    pub offered: Vec<String>,
+}
+
+/// The cloud providers as the page sees them: never the key itself.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudView {
+    pub speech: String,
+    pub polish: String,
+    pub providers: Vec<ProviderRow>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRow {
+    pub id: String,
+    pub label: String,
+    pub has_key: bool,
+    pub stt_model: String,
+    pub chat_model: String,
+    pub default_stt: String,
+    pub default_chat: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -129,16 +160,48 @@ pub fn snapshot(
         insights: crate::core::insights::compute(
             &history.rows,
             crate::core::models::read_typing_wpm(store),
-            &chrono::Local::now().format("%Y-%m-%d").to_string(),
         ),
-        summary: crate::core::insights::read_summary(store),
         inputs: crate::inputs::list(),
-        dictations: history.rows.len(),
-        words: history
-            .rows
-            .iter()
-            .map(|entry| entry.text.split_whitespace().count())
-            .sum(),
+        dictionary: crate::core::dictionary::Dictionary::load(store),
+        snippets: crate::core::snippets::Snippets::load(store).rows,
+        categories: crate::core::polish::AppCategory::ALL
+            .into_iter()
+            .map(|category| {
+                let style = crate::core::models::read_category_style(store, category);
+                CategoryRow {
+                    id: category.id().to_string(),
+                    label: category.label().to_string(),
+                    style: style.id().to_string(),
+                    offered: crate::core::polish::DictationStyle::ALL
+                        .into_iter()
+                        .filter(|style| style.available_in(category))
+                        .map(|style| style.id().to_string())
+                        .collect(),
+                }
+            })
+            .collect(),
+        cloud: {
+            let cloud = crate::core::cloud::Cloud::load(store);
+            CloudView {
+                speech: cloud.speech.clone(),
+                polish: cloud.polish.clone(),
+                providers: crate::core::cloud::VENDORS
+                    .into_iter()
+                    .map(|vendor| {
+                        let account = cloud.account(vendor.id).cloned().unwrap_or_default();
+                        ProviderRow {
+                            id: vendor.id.to_string(),
+                            label: vendor.label.to_string(),
+                            has_key: !account.key.trim().is_empty(),
+                            stt_model: account.stt_model,
+                            chat_model: account.chat_model,
+                            default_stt: vendor.stt_model.to_string(),
+                            default_chat: vendor.chat_model.to_string(),
+                        }
+                    })
+                    .collect(),
+            }
+        },
         styles: crate::core::polish::DictationStyle::ALL
             .into_iter()
             .map(|style| StyleRow {
