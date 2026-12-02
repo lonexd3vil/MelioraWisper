@@ -425,6 +425,7 @@ pub fn inside_rect(x: f64, y: f64, width: f64, height: f64, px: f64, py: f64) ->
 /// Returns `None` when the host will not answer, so the caller can fall back
 /// rather than treat silence as "outside".
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 pub fn pointer_inside(window: HostWindow) -> Option<bool> {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -448,6 +449,58 @@ pub fn pointer_inside(window: HostWindow) -> Option<bool> {
             frame.size.height,
             cursor.x,
             cursor.y,
+        ))
+    }
+}
+
+/// Whether the pointer is over the card drawn at the bottom-centre of the
+/// window, give or take `margin` points.
+///
+/// The pill's window is a fixed stage, larger than any card, so that a card
+/// growing or shrinking is only the page animating and the native frame never
+/// moves under it. The stage is transparent, so only the card's own area may
+/// take the pointer; the caller turns mouse events off everywhere else.
+#[cfg(target_os = "macos")]
+pub fn pointer_in_card(window: HostWindow, width: f64, height: f64, margin: f64) -> Option<bool> {
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    let ns_window = window.ns_window()?;
+    unsafe {
+        let visible: bool = msg_send![ns_window, isVisible];
+        if !visible {
+            return Some(false);
+        }
+        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let frame: CGRect = msg_send![ns_window, frame];
+        let x = frame.origin.x + (frame.size.width - width) / 2.0;
+        Some(inside_rect(
+            x - margin,
+            frame.origin.y - margin,
+            width + margin * 2.0,
+            height + margin * 2.0,
+            cursor.x,
+            cursor.y,
+        ))
+    }
+}
+
+/// The pointer in the window's own coordinates: points from its top-left
+/// corner, the space the page lays out in. The page hit-tests with it itself,
+/// because a non-activating window does not reliably get the moves that keep
+/// CSS `:hover` current.
+#[cfg(target_os = "macos")]
+pub fn pointer_local(window: HostWindow) -> Option<(f64, f64)> {
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::{CGPoint, CGRect};
+
+    let ns_window = window.ns_window()?;
+    unsafe {
+        let cursor: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let frame: CGRect = msg_send![ns_window, frame];
+        Some((
+            cursor.x - frame.origin.x,
+            frame.size.height - (cursor.y - frame.origin.y),
         ))
     }
 }
