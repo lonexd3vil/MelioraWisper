@@ -42,6 +42,37 @@ pub enum AppCategory {
     Other,
 }
 
+impl AppCategory {
+    pub const ALL: [AppCategory; 4] = [
+        AppCategory::Personal,
+        AppCategory::Work,
+        AppCategory::Email,
+        AppCategory::Other,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            AppCategory::Personal => "personal",
+            AppCategory::Work => "work",
+            AppCategory::Email => "email",
+            AppCategory::Other => "other",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<AppCategory> {
+        Self::ALL.into_iter().find(|category| category.id() == id.trim())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppCategory::Personal => "Personal messages",
+            AppCategory::Work => "Work messages",
+            AppCategory::Email => "Email",
+            AppCategory::Other => "Other",
+        }
+    }
+}
+
 impl DictationStyle {
     pub const ALL: [DictationStyle; 4] = [
         DictationStyle::Formal,
