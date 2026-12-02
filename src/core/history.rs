@@ -15,6 +15,12 @@ pub struct HistoryRow {
     pub text: String,
     pub app: String,
     pub at: String,
+    /// Words in the raw transcript, before any clean-up or rewrite.
+    #[serde(default)]
+    pub raw_words: u32,
+    /// How long the person spoke, in seconds.
+    #[serde(default)]
+    pub seconds: f32,
 }
 
 pub struct History {
@@ -33,8 +39,23 @@ impl History {
     }
 
     pub fn push(&mut self, text: String, app: String) {
+        self.push_timed(text, app, 0, 0.0);
+    }
+
+    /// A dictation with what it took to say: the raw words and the seconds
+    /// spoken, which is where the speaking speed comes from.
+    pub fn push_timed(&mut self, text: String, app: String, raw_words: u32, seconds: f32) {
         let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-        self.rows.insert(0, HistoryRow { text, app, at });
+        self.rows.insert(
+            0,
+            HistoryRow {
+                text,
+                app,
+                at,
+                raw_words,
+                seconds,
+            },
+        );
         self.rows.truncate(MAX_ROWS);
         self.save();
     }
