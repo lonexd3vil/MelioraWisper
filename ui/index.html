@@ -17,15 +17,11 @@
       <svg viewBox="0 0 24 24"><rect x="9.2" y="3.4" width="5.6" height="10.4" rx="2.8" /><path d="M5.8 11.6a6.2 6.2 0 0 0 12.4 0M12 17.8v2.8" /></svg>
       <span id="micname"></span>
     </div>
+    <!-- The name of the button under the pointer, above the card. -->
+    <div class="tipwrap" aria-hidden="true"><div id="tip" class="tip"><span id="tip-text"></span><kbd id="tip-key"></kbd></div></div>
     <div id="card" class="card" data-shape="rest" data-hover="off" data-ready="off">
       <!-- Rest and hover: one mic, then the options unfurling out of it. -->
       <div class="options">
-        <button class="option named" type="button" data-verb="history" aria-label="History" title="History">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="8.2" />
-            <path d="M12 7.6V12l3 1.8" />
-          </svg>
-        </button>
         <button class="option mic" type="button" data-verb="dictate" aria-label="Dictate" title="Dictate">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="9.2" y="3.4" width="5.6" height="10.4" rx="2.8" />
