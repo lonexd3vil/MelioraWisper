@@ -44,7 +44,7 @@ use crate::core::{DictationEvent, EventSink, SessionState, ShellEvent, UiEvent};
 const PILL: &str = "pill";
 const MENU: &str = "menu";
 const SETTINGS: &str = "settings";
-const SETTINGS_SIZE: (f64, f64) = (720., 540.);
+const SETTINGS_SIZE: (f64, f64) = (980., 660.);
 
 /// The gap above the Dock, and what to assume when the host cannot measure it.
 const GAP_ABOVE_DOCK: f32 = 10.;
@@ -377,7 +377,7 @@ fn open_settings(handle: &AppHandle) {
     let built =
         WebviewWindowBuilder::new(handle, SETTINGS, WebviewUrl::App("settings.html".into()))
             .title("MelioraWisper Settings")
-            .inner_size(720., 540.)
+            .inner_size(980., 660.)
             .transparent(true)
             .decorations(false)
             .resizable(false)
@@ -401,8 +401,8 @@ fn open_settings(handle: &AppHandle) {
                 let size = monitor.size();
                 let scale = monitor.scale_factor();
                 tauri::PhysicalPosition::new(
-                    ((size.width as f64 - 720. * scale) / 2.).round() as i32,
-                    ((size.height as f64 - 540. * scale) / 2.).round() as i32,
+                    ((size.width as f64 - 980. * scale) / 2.).round() as i32,
+                    ((size.height as f64 - 660. * scale) / 2.).round() as i32,
                 )
             })
             .unwrap_or(tauri::PhysicalPosition::new(0, 0)),
