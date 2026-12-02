@@ -21,6 +21,13 @@ pub struct HistoryRow {
     /// How long the person spoke, in seconds.
     #[serde(default)]
     pub seconds: f32,
+    /// The transcript as heard, before any clean-up. Empty for a row saved
+    /// before both copies were kept.
+    #[serde(default)]
+    pub raw: String,
+    /// The Brain could not be reached, so `text` is only the dictionary's fix.
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 pub struct History {
@@ -45,6 +52,19 @@ impl History {
     /// A dictation with what it took to say: the raw words and the seconds
     /// spoken, which is where the speaking speed comes from.
     pub fn push_timed(&mut self, text: String, app: String, raw_words: u32, seconds: f32) {
+        self.push_full(text, app, String::new(), false, raw_words, seconds);
+    }
+
+    /// A dictation with both of its versions: what was heard and what went in.
+    pub fn push_full(
+        &mut self,
+        text: String,
+        app: String,
+        raw: String,
+        fallback: bool,
+        raw_words: u32,
+        seconds: f32,
+    ) {
         let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
         self.rows.insert(
             0,
@@ -54,6 +74,8 @@ impl History {
                 at,
                 raw_words,
                 seconds,
+                raw,
+                fallback,
             },
         );
         self.rows.truncate(MAX_ROWS);
