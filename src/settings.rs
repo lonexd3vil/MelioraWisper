@@ -70,6 +70,9 @@ pub struct Snapshot {
     pub styles: Vec<StyleRow>,
     /// The microphones, the system's current input marked.
     pub inputs: Vec<crate::inputs::InputRow>,
+    /// What has been dictated, counted from the saved history.
+    pub dictations: usize,
+    pub words: usize,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -120,6 +123,12 @@ pub fn snapshot(
         processed: crate::core::models::read_processed(store),
         style: crate::core::models::read_style(store),
         inputs: crate::inputs::list(),
+        dictations: history.rows.len(),
+        words: history
+            .rows
+            .iter()
+            .map(|entry| entry.text.split_whitespace().count())
+            .sum(),
         styles: crate::core::polish::DictationStyle::ALL
             .into_iter()
             .map(|style| StyleRow {
