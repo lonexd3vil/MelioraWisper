@@ -68,6 +68,11 @@ pub fn install(events: EventSink) {
     }
     const HID_STATE: i32 = 1;
     const SECONDARY_FN: u64 = 0x0080_0000;
+    // The arrow, page, home/end, delete and function keys raise this flag
+    // together with fn; the fn key on its own never does.
+    const NUMERIC_PAD: u64 = 0x0020_0000;
+    // kVK_Function: the physical fn / globe key.
+    const FN_KEY: u16 = 63;
     // Arrows, home/end, page up/down, forward delete, F1–F20.
     const FN_LAYER_KEYS: [u16; 31] = [
         123, 124, 125, 126, 115, 119, 116, 121, 117, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109,
@@ -79,10 +84,12 @@ pub fn install(events: EventSink) {
         .spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(10));
             let flags = unsafe { CGEventSourceFlagsState(HID_STATE) };
-            let down = flags & SECONDARY_FN != 0
-                && !FN_LAYER_KEYS
+            let layer = flags & NUMERIC_PAD != 0
+                || FN_LAYER_KEYS
                     .iter()
                     .any(|key| unsafe { CGEventSourceKeyState(HID_STATE, *key) });
+            let down = flags & SECONDARY_FN != 0
+                && (!layer || unsafe { CGEventSourceKeyState(HID_STATE, FN_KEY) });
             if DOWN.swap(down, Ordering::SeqCst) == down {
                 continue;
             }
