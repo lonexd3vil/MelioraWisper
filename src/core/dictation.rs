@@ -756,6 +756,19 @@ impl DictationManager {
             }
             return;
         }
+        // The key is down while the last take is still being polished: that
+        // take is superseded, not waited for. Ignoring the press is what made
+        // fn "sometimes not respond" — it was heard, logged and dropped
+        // while the Brain was still answering the previous dictation.
+        if self.phase() == TurnPhase::Polishing {
+            eprintln!("meliora-wisper: key down during polish; starting a new take");
+            self.next_generation();
+            self.bump_epoch();
+            self.set_release_pending(false);
+            self.set_hands_free(false);
+            *self.phase.lock().unwrap() = TurnPhase::Idle;
+            self.recorder.discard();
+        }
         match press_gesture(self.phase(), self.hands_free()) {
             Gesture::StartHold => {
                 self.ignore_release.store(false, Ordering::SeqCst);
@@ -774,7 +787,12 @@ impl DictationManager {
                 self.ignore_release.store(true, Ordering::SeqCst);
                 self.stop_now();
             }
-            _ => {}
+            other => {
+                eprintln!(
+                    "meliora-wisper: key down ignored ({other:?} in {:?})",
+                    self.phase()
+                );
+            }
         }
     }
 
