@@ -109,12 +109,32 @@
           </p>
           </div>
 
-          <h2 class="section">Your dictation</h2>
+          <h2 class="section">Speaking speed</h2>
           <div class="stats">
-            <div class="stat"><span class="stat-num" id="stat-dictations">0</span><span class="stat-label">Dictations</span></div>
-            <div class="stat"><span class="stat-num" id="stat-words">0</span><span class="stat-label">Words</span></div>
-            <div class="stat"><span class="stat-num" id="stat-average">0</span><span class="stat-label">Words each</span></div>
+            <div class="stat"><span class="stat-num"><span id="stat-speaking">–</span><small> wpm</small></span><span class="stat-label">You speak</span></div>
+            <div class="stat"><span class="stat-num"><span id="stat-typing">40</span><small> wpm</small></span><span class="stat-label">You type</span></div>
+            <div class="stat"><span class="stat-num"><span id="stat-speedup">–</span><small>×</small></span><span class="stat-label" id="stat-speedup-label">Faster by voice</span></div>
           </div>
+          <div class="rows">
+            <label class="row field">
+              <span class="row-text">
+                <span class="row-title">Your typing speed</span>
+                <span class="row-detail">Words a minute. Wispr cannot see you type, so set yours; the average is 40. Speed is measured on the raw words you said, before any rewriting.</span>
+              </span>
+              <input type="number" id="typing" class="number" min="5" max="300" step="1" aria-label="Typing speed in words per minute">
+            </label>
+          </div>
+
+          <h2 class="section">Today</h2>
+          <div class="today">
+            <p class="today-text" id="summary-text">Nothing dictated today yet.</p>
+            <div class="today-foot">
+              <span class="today-meta" id="today-meta"></span>
+              <button class="copy" id="summary-refresh" type="button" hidden>Refresh</button>
+            </div>
+          </div>
+
+          <h2 class="section">History</h2>
           <div class="rows">
             <button class="row" id="clear-general">
               <span class="row-text">
