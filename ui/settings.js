@@ -42,6 +42,7 @@ function render(next) {
   // On a Mac the key is fn and is not a setting: the chord rows give way to
   // what fn does, and to whether the system lets this app hear it.
   renderProcessed(next);
+  renderInputs(next.inputs || []);
   $("fn-block").hidden = !next.fnKey;
   $("chord-block").hidden = Boolean(next.fnKey);
   $("fn-trust").hidden = !next.fnKey || next.fnTrusted;
@@ -142,6 +143,39 @@ function renderProcessed(next) {
   const current = next.styles.find((s) => s.id === next.style);
   $("style-detail").textContent = current ? current.detail : "";
 }
+
+// The microphone picker is the system's input: choosing sets it, and the list
+// is re-read while the window is open, so a change made in Sound settings (or
+// by plugging in headphones) shows up here too.
+function renderInputs(inputs) {
+  const select = $("input");
+  const key = inputs.map((row) => `${row.id}:${row.name}`).join("|");
+  if (select.dataset.key !== key) {
+    select.dataset.key = key;
+    select.replaceChildren(...inputs.map((row) => option(String(row.id), row.name)));
+    select.disabled = inputs.length === 0;
+  }
+  const current = inputs.find((row) => row.current);
+  if (document.activeElement !== select && current) select.value = String(current.id);
+  $("input-detail").textContent = current
+    ? "Changes the system input too, so every app follows."
+    : inputs.length
+      ? "No input is selected in System Settings → Sound."
+      : "No microphone found.";
+}
+
+$("input").addEventListener("change", (event) => {
+  invoke("set_input", { id: Number(event.target.value) })
+    .then(refresh)
+    .catch((error) => {
+      $("input-detail").textContent = String(error);
+      refresh();
+    });
+});
+
+window.setInterval(() => {
+  if (!document.hidden && tab === "general") refresh();
+}, 2000);
 
 $("processed").addEventListener("change", (event) => {
   invoke("set_processed", { on: event.target.checked })
@@ -590,10 +624,12 @@ $("close").addEventListener("click", () => {
 // A borderless sheet still has to be movable. The drag is a command, because
 // Tauri's drag-region attribute would need a window permission the page does
 // not have — the host moves the window that asked instead.
-$("head").addEventListener("mousedown", (event) => {
-  if (event.button !== 0 || event.target.closest("button")) return;
-  invoke("drag_settings").catch(() => {});
-});
+for (const handle of [$("head"), ...document.querySelectorAll("[data-drag]")]) {
+  handle.addEventListener("mousedown", (event) => {
+    if (event.button !== 0 || event.target.closest("button")) return;
+    invoke("drag_settings").catch(() => {});
+  });
+}
 
 // ---- wiring ---------------------------------------------------------------
 
