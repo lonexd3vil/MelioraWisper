@@ -21,7 +21,7 @@ const resultHint = document.getElementById("result-hint");
 const resultCopy = document.getElementById("result-copy");
 const hint = document.querySelector(".transcript .hint");
 
-const REST = { width: 56, height: 18 };
+const REST = { width: 34, height: 9 };
 const HOVER = { width: 88, height: 38 };
 const LIVE = { width: 360, height: 75 };
 // The live card is its controls (59) plus the transcript: one line to three
