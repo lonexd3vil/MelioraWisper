@@ -44,6 +44,7 @@ use crate::core::{DictationEvent, EventSink, SessionState, ShellEvent, UiEvent};
 const PILL: &str = "pill";
 const MENU: &str = "menu";
 const SETTINGS: &str = "settings";
+const SETTINGS_SIZE: (f64, f64) = (720., 540.);
 
 /// The gap above the Dock, and what to assume when the host cannot measure it.
 const GAP_ABOVE_DOCK: f32 = 10.;
@@ -407,6 +408,21 @@ fn show_settings(handle: &AppHandle, tab: &str) {
         return;
     };
     let _ = window.emit("wisper://settings-tab", tab);
+    // Open where the pill is: on a second display, Settings belongs there, not
+    // on the laptop screen the window was first centred on.
+    if let Some(monitor) = handle
+        .get_webview_window(PILL)
+        .and_then(|pill| pill.current_monitor().ok().flatten())
+    {
+        let origin = monitor.position();
+        let size = monitor.size();
+        let scale = monitor.scale_factor();
+        let (w, h) = (SETTINGS_SIZE.0 * scale, SETTINGS_SIZE.1 * scale);
+        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+            origin.x + ((size.width as f64 - w) / 2.).round() as i32,
+            origin.y + ((size.height as f64 - h) / 2.).round() as i32,
+        )));
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }
