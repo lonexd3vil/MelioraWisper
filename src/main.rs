@@ -20,6 +20,7 @@ mod core;
 #[cfg(target_os = "macos")]
 mod fnkey;
 mod host;
+mod inputs;
 mod settings;
 mod tray;
 
@@ -154,6 +155,7 @@ fn main() {
             save_hotkey,
             set_processed,
             set_style,
+            set_input,
             undo_cancel,
             copy_result,
             open_accessibility,
@@ -365,7 +367,7 @@ fn open_settings(handle: &AppHandle) {
     let built =
         WebviewWindowBuilder::new(handle, SETTINGS, WebviewUrl::App("settings.html".into()))
             .title("MelioraWisper Settings")
-            .inner_size(560., 620.)
+            .inner_size(720., 540.)
             .transparent(true)
             .decorations(false)
             .resizable(false)
@@ -389,8 +391,8 @@ fn open_settings(handle: &AppHandle) {
                 let size = monitor.size();
                 let scale = monitor.scale_factor();
                 tauri::PhysicalPosition::new(
-                    ((size.width as f64 - 560. * scale) / 2.).round() as i32,
-                    ((size.height as f64 - 620. * scale) / 2.).round() as i32,
+                    ((size.width as f64 - 720. * scale) / 2.).round() as i32,
+                    ((size.height as f64 - 540. * scale) / 2.).round() as i32,
                 )
             })
             .unwrap_or(tauri::PhysicalPosition::new(0, 0)),
@@ -718,6 +720,18 @@ async fn ext_set(
 #[tauri::command]
 fn set_processed(on: bool, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
     core::models::write_processed(&wisper.store, on)
+}
+
+/// Makes a microphone the system's default input; the answer is the list as
+/// the system now reports it.
+#[tauri::command]
+async fn set_input(id: u32) -> Result<Vec<inputs::InputRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        inputs::set_default(id)?;
+        Ok(inputs::list())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
