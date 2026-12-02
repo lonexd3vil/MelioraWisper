@@ -74,6 +74,7 @@ struct Turn {
     fallback: bool,
     chunked: bool,
     long: bool,
+    seconds: f32,
 }
 
 struct Wisper {
@@ -157,6 +158,8 @@ fn main() {
             set_processed,
             set_style,
             set_input,
+            set_typing_wpm,
+            daily_summary,
             undo_cancel,
             copy_result,
             open_accessibility,
@@ -750,6 +753,56 @@ async fn set_input(id: u32) -> Result<Vec<inputs::InputRow>, String> {
     .map_err(|error| error.to_string())?
 }
 
+/// The person's own typing speed, which Settings sets the speaking speed against.
+#[tauri::command]
+fn set_typing_wpm(wpm: u32, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
+    core::models::write_typing_wpm(&wisper.store, wpm)
+}
+
+/// Today's dictations in one or two sentences, written by the polish model.
+///
+/// Kept per day and per count: opening Settings again reads the saved one, and
+/// only a new dictation (or a refresh) asks the model again.
+#[tauri::command]
+async fn daily_summary(
+    refresh: bool,
+    wisper: tauri::State<'_, Arc<Wisper>>,
+) -> Result<core::insights::Summary, String> {
+    let store = wisper.store.clone();
+    let root = wisper.dictation.data_root().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let history = History::new(&store);
+        let today = history
+            .rows
+            .iter()
+            .filter(|row| row.at.starts_with(&date))
+            .count();
+        let saved = core::insights::read_summary(&store);
+        if today == 0 {
+            return Ok(core::insights::Summary::default());
+        }
+        if !refresh && saved.date == date && saved.count == today && !saved.text.is_empty() {
+            return Ok(saved);
+        }
+        let transcript = core::insights::transcript_for(&history.rows, &date, 6000);
+        let text = core::bridge::Bridge::connect(&root)
+            .and_then(|bridge| {
+                bridge.polish(core::insights::SUMMARY_SYSTEM, &transcript, "wisper-summary")
+            })
+            .map_err(|error| error.message())?;
+        let summary = core::insights::Summary {
+            date,
+            count: today,
+            text: text.trim().to_string(),
+        };
+        core::insights::write_summary(&store, &summary);
+        Ok(summary)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn set_style(style: String, wisper: tauri::State<'_, Arc<Wisper>>) -> Result<(), String> {
     core::models::write_style(&wisper.store, &style)
@@ -890,9 +943,10 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             turn.interim.clone(),
             turn.app.clone(),
             turn.long,
+            turn.seconds,
         )
     };
-    let (text, interim, app, long) = staged;
+    let (text, interim, app, long, seconds) = staged;
     let store = wisper.store.clone();
     let sink = wisper.sink.clone();
     let dictation = wisper.dictation.clone();
@@ -925,7 +979,12 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             }
         };
         let mut history = History::new(&store);
-        history.push(history_text(&interim, &text), app);
+        history.push_timed(
+            history_text(&interim, &text),
+            app,
+            interim.split_whitespace().count() as u32,
+            seconds,
+        );
         ClipboardHistory::record(&store, displaced, &text);
         let _ = dictation.since_stop_requested();
         if delivered && !paste {
@@ -995,6 +1054,7 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
             fallback,
             chunked,
             long,
+            seconds,
         }) => {
             if let Ok(mut turn) = wisper.turn.lock() {
                 turn.interim = raw.clone();
@@ -1004,6 +1064,7 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
                 turn.fallback = *fallback;
                 turn.chunked = *chunked;
                 turn.long = *long;
+                turn.seconds = *seconds;
             }
             paste_current(handle, wisper);
         }
