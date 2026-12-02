@@ -37,7 +37,12 @@ pub struct HotkeyRow {
 pub struct DictationRow {
     pub at: String,
     pub app: String,
+    /// What went in: the polished text, or the raw words when nothing polished them.
     pub text: String,
+    /// What was heard, before clean-up; empty for a row saved before it was kept.
+    pub raw: String,
+    /// Meliora could not be reached to polish it.
+    pub fallback: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -75,7 +80,6 @@ pub struct Snapshot {
     pub dictionary: crate::core::dictionary::Dictionary,
     pub snippets: Vec<crate::core::snippets::Snippet>,
     pub categories: Vec<CategoryRow>,
-    pub cloud: CloudView,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -87,27 +91,6 @@ pub struct CategoryRow {
     pub style: String,
     /// The styles this kind of app offers.
     pub offered: Vec<String>,
-}
-
-/// The cloud providers as the page sees them: never the key itself.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudView {
-    pub speech: String,
-    pub polish: String,
-    pub providers: Vec<ProviderRow>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderRow {
-    pub id: String,
-    pub label: String,
-    pub has_key: bool,
-    pub stt_model: String,
-    pub chat_model: String,
-    pub default_stt: String,
-    pub default_chat: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -139,6 +122,8 @@ pub fn snapshot(
                 at: entry.at.clone(),
                 app: entry.app.clone(),
                 text: entry.text.clone(),
+                raw: entry.raw.clone(),
+                fallback: entry.fallback,
             })
             .collect(),
         clipboard: clipboard
@@ -157,10 +142,7 @@ pub fn snapshot(
         fn_trusted: false,
         processed: crate::core::models::read_processed(store),
         style: crate::core::models::read_style(store),
-        insights: crate::core::insights::compute(
-            &history.rows,
-            crate::core::models::read_typing_wpm(store),
-        ),
+        insights: crate::core::insights::compute(&history.rows),
         inputs: crate::inputs::list(),
         dictionary: crate::core::dictionary::Dictionary::load(store),
         snippets: crate::core::snippets::Snippets::load(store).rows,
@@ -180,28 +162,6 @@ pub fn snapshot(
                 }
             })
             .collect(),
-        cloud: {
-            let cloud = crate::core::cloud::Cloud::load(store);
-            CloudView {
-                speech: cloud.speech.clone(),
-                polish: cloud.polish.clone(),
-                providers: crate::core::cloud::VENDORS
-                    .into_iter()
-                    .map(|vendor| {
-                        let account = cloud.account(vendor.id).cloned().unwrap_or_default();
-                        ProviderRow {
-                            id: vendor.id.to_string(),
-                            label: vendor.label.to_string(),
-                            has_key: !account.key.trim().is_empty(),
-                            stt_model: account.stt_model,
-                            chat_model: account.chat_model,
-                            default_stt: vendor.stt_model.to_string(),
-                            default_chat: vendor.chat_model.to_string(),
-                        }
-                    })
-                    .collect(),
-            }
-        },
         styles: crate::core::polish::DictationStyle::ALL
             .into_iter()
             .map(|style| StyleRow {
