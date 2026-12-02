@@ -138,7 +138,7 @@ fn main() {
         tray: Mutex::new(None),
         hotkey: Mutex::new(hotkey_label.clone()),
         status: Mutex::new(("Waiting for Meliora…".to_string(), false)),
-        card_size: Mutex::new((68., 20.)),
+        card_size: Mutex::new((34., 9.)),
         text_scale: host::text_scale(),
     });
 
@@ -501,7 +501,7 @@ fn ready(window: WebviewWindow, wisper: tauri::State<'_, Arc<Wisper>>) -> serde_
     // the first hover of a session work, rather than the second.
     let hover = hover_now(
         &window,
-        wisper.card_size.lock().map(|s| *s).unwrap_or((68., 20.)),
+        wisper.card_size.lock().map(|s| *s).unwrap_or((34., 9.)),
     );
     json!({
         "hotkey": wisper.hotkey.lock().map(|label| label.clone()).unwrap_or_default(),
@@ -1220,7 +1220,7 @@ fn spawn_hover_poll(handle: AppHandle) {
                         .card_size
                         .lock()
                         .map(|size| *size)
-                        .unwrap_or((68., 20.));
+                        .unwrap_or((34., 9.));
                     let over = hover_now(&window, card);
                     if last_over != Some(over) {
                         last_over = Some(over);
@@ -1330,7 +1330,7 @@ fn spawn_hover_poll(handle: AppHandle) {
                         .card_size
                         .lock()
                         .map(|size| *size)
-                        .unwrap_or((68., 20.))
+                        .unwrap_or((34., 9.))
                 };
                 // The card shape is re-applied on the way over: a display at
                 // a different scale factor would otherwise draw the same card
