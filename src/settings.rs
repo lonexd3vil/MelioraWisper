@@ -68,6 +68,8 @@ pub struct Snapshot {
     /// The chosen style id.
     pub style: String,
     pub styles: Vec<StyleRow>,
+    /// The microphones, the system's current input marked.
+    pub inputs: Vec<crate::inputs::InputRow>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -117,6 +119,7 @@ pub fn snapshot(
         fn_trusted: false,
         processed: crate::core::models::read_processed(store),
         style: crate::core::models::read_style(store),
+        inputs: crate::inputs::list(),
         styles: crate::core::polish::DictationStyle::ALL
             .into_iter()
             .map(|style| StyleRow {
