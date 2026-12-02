@@ -808,3 +808,21 @@
   width: 380px;
   margin-left: -190px;
 }
+
+/* Warming and working: the verbs wait, and the hint says what is happening. */
+.card[data-stage="warming"] .hint {
+  animation: hint-pulse 1.4s ease-in-out infinite;
+}
+.card[data-stage="warming"] .verb.commit,
+.card[data-stage="working"] .verb {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.card[data-stage="working"] .dot {
+  animation: hint-pulse 1.1s ease-in-out infinite;
+}
+@keyframes hint-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
