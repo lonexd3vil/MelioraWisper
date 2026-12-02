@@ -245,6 +245,22 @@ pub fn write_style(store: &Path, id: &str) -> Result<(), String> {
     write_key(store, "dictationStyle", Value::String(id.to_string()))
 }
 
+/// The person's own typing speed, which the speaking speed is set against.
+pub fn read_typing_wpm(store: &Path) -> u32 {
+    read_key(store, "typingWpm")
+        .and_then(|value| value.as_u64())
+        .map(|wpm| wpm as u32)
+        .filter(|wpm| (5..=300).contains(wpm))
+        .unwrap_or(crate::core::insights::DEFAULT_TYPING_WPM)
+}
+
+pub fn write_typing_wpm(store: &Path, wpm: u32) -> Result<(), String> {
+    if !(5..=300).contains(&wpm) {
+        return Err("Typing speed is between 5 and 300 words a minute.".into());
+    }
+    write_key(store, "typingWpm", Value::from(wpm))
+}
+
 fn read_key(store: &Path, key: &str) -> Option<Value> {
     let raw = std::fs::read_to_string(settings_path(store)).ok()?;
     serde_json::from_str::<Value>(&raw).ok()?.get(key).cloned()
