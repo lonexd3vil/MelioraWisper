@@ -557,12 +557,16 @@ pub fn expand_snippet(text: &str, snippets: &[(String, String)]) -> (String, boo
 
 /// Render the dictionary as one hint line for the polish system prompt.
 pub fn dictionary_hint(dictionary: &[(String, String)], max_words: usize) -> String {
-    dictionary
-        .iter()
-        .take(max_words)
-        .map(|(_, right)| right.clone())
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut seen: Vec<String> = Vec::new();
+    for (_, right) in dictionary {
+        if !seen.iter().any(|known| known.eq_ignore_ascii_case(right)) {
+            seen.push(right.clone());
+        }
+        if seen.len() >= max_words {
+            break;
+        }
+    }
+    seen.join(", ")
 }
 
 #[cfg(test)]
