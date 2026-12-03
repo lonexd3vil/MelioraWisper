@@ -767,6 +767,20 @@ impl Bridge {
             .collect())
     }
 
+    /// `POST /v1/context/events` (contract §8c): tell the desktop what was
+    /// dictated so its memory can learn from it. Best-effort — the caller
+    /// ignores the result, and a desktop that has activity sharing switched off
+    /// simply refuses.
+    pub fn post_context(&self, text: &str, at: &str) -> Result<Value, BridgeError> {
+        let body = json!({ "events": [{ "kind": "dictation", "text": text, "at": at }] });
+        self.request(
+            reqwest::Method::POST,
+            "/v1/context/events",
+            Some(&body),
+            CHAT_TIMEOUT,
+        )
+    }
+
     /// One non-streaming polish call: `target: brain`, no streaming, one id.
     /// The caller builds the system prompt in `core::polish`; this only sends it.
     pub fn polish(&self, system: &str, text: &str, id: &str) -> Result<String, BridgeError> {
