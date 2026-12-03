@@ -1379,3 +1379,33 @@ html[data-theme="dark"] .select option {
     align-items: flex-start;
   }
 }
+
+/* Home: the numbers sit in a grid under the greeting and reflow with the window. */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 10px;
+  margin: 2px 0 6px;
+}
+
+.stat-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--s-line);
+}
+
+.stat-tile span {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-tile small {
+  font-size: 12px;
+  color: var(--s-ink-3);
+}
