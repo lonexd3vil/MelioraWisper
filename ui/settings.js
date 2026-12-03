@@ -20,8 +20,8 @@ const panes = {
   settings: $("pane-settings"),
 };
 const TITLES = {
-  home: ["Home", "What you have dictated, newest first."],
-  insights: ["Insights", "How fast you speak next to how fast you type."],
+  home: ["Home", ""],
+  insights: ["Insights", "How fast you speak, the days you dictate, and where the words go."],
   dictionary: ["Dictionary", "Names and terms, spelled your way."],
   snippets: ["Snippets", "Say a word, paste the text."],
   style: ["Style", "How your words are written in each kind of app."],
@@ -86,9 +86,9 @@ function render(next) {
   });
 }
 
-/// Home: the dictations, grouped under their day. Each shows its polished
-/// text, with the raw transcript one click away; where there is no polished
-/// version the button is greyed out and says why.
+/// Home: a greeting, then the dictations under their day. Each shows its
+/// polished text, with the raw transcript one click away; where there is no
+/// polished version the button is greyed out and says why.
 const viewed = new Map(); // history key -> "raw" | "polished"
 
 function polishedState(row) {
@@ -104,52 +104,89 @@ function polishedState(row) {
   return { ok: true, why: "" };
 }
 
+/// "whisper-cpp-small" -> "Whisper cpp small": Meliora's id, made readable.
+function engineName(id) {
+  const text = String(id || "").replace(/^stt:/, "").replace(/[-_]+/g, " ").trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
 function renderHome(next) {
-  const list = $("dictation");
+  const name = (next.firstName || "").trim();
+  if (tab === "home") $("heading").textContent = name ? `Welcome back, ${name}` : "Welcome back";
+  const stats = next.stats || {};
+  $("home-words").textContent = formatCount(stats.words || 0);
+  $("home-wpm").textContent = next.insights && next.insights.speakingWpm ? String(next.insights.speakingWpm) : "–";
+  $("home-streak").textContent = String(stats.streak || 0);
+  $("home-fixes").textContent = formatCount(stats.fixes || 0);
+  $("home-dictations").textContent = formatCount(stats.dictations || 0);
+
+  const host = $("dictation");
   if (!next.history.length) {
-    list.replaceChildren(el("div", "empty", "Nothing dictated yet. Hold fn and speak."));
+    host.replaceChildren(el("div", "list-card", ""), );
+    host.firstChild.append(el("div", "empty", "Nothing dictated yet. Hold fn and speak."));
     return;
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
-  const nodes = [];
-  let day = "";
+  const local = (offset) => {
+    const d = new Date(Date.now() - offset * 864e5);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const today = local(0);
+  const yesterday = local(1);
+  const groups = [];
   for (const row of next.history) {
-    const [date, time] = String(row.at).split(" ");
-    if (date !== day) {
-      day = date;
-      nodes.push(el("div", "day", date === today ? "Today" : date === yesterday ? "Yesterday" : date));
-    }
-    const key = `${row.at}|${row.text.slice(0, 24)}`;
-    const polished = polishedState(row);
-    const mode = polished.ok && viewed.get(key) !== "raw" ? "polished" : "raw";
-    const shown = mode === "polished" ? row.text : row.raw || row.text;
-
-    const item = el("div", "item");
-    const what = el("span", "what", shown);
-    what.title = shown;
-
-    const seg = el("span", "seg");
-    const rawBtn = segButton("Raw", mode === "raw", true, "");
-    const polBtn = segButton("Polished", mode === "polished", polished.ok, polished.why);
-    rawBtn.addEventListener("click", () => {
-      viewed.set(key, "raw");
-      renderHome(snapshot);
-    });
-    polBtn.addEventListener("click", () => {
-      if (!polished.ok) return;
-      viewed.set(key, "polished");
-      renderHome(snapshot);
-    });
-    seg.append(rawBtn.wrap || rawBtn, polBtn.wrap || polBtn);
-
-    const copy = el("button", "act", "Copy");
-    copy.type = "button";
-    copy.addEventListener("click", () => copyText(shown, copy));
-    item.append(el("span", "when", time || ""), what, el("span", "tag", row.app || ""), seg, copy);
-    nodes.push(item);
+    const [date] = String(row.at).split(" ");
+    if (!groups.length || groups[groups.length - 1].date !== date) groups.push({ date, rows: [] });
+    groups[groups.length - 1].rows.push(row);
   }
-  list.replaceChildren(...nodes);
+  const nodes = [];
+  for (const group of groups) {
+    const label = el("div", "day-label");
+    const title =
+      group.date === today ? "Today’s dictations" : group.date === yesterday ? "Yesterday’s dictations" : group.date;
+    label.append(el("span", "", title));
+    const engine = engineName(group.rows.find((r) => r.engine)?.engine);
+    label.append(el("span", "powered", engine ? `Powered by Meliora · ${engine}` : "Powered by Meliora"));
+    const card = el("div", "list-card");
+    for (const row of group.rows) card.append(historyItem(row));
+    nodes.push(label, card);
+  }
+  host.replaceChildren(...nodes);
+}
+
+function formatCount(n) {
+  return n >= 10000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}K` : String(n);
+}
+
+function historyItem(row) {
+  const time = String(row.at).split(" ")[1] || "";
+  const key = `${row.at}|${row.text.slice(0, 24)}`;
+  const polished = polishedState(row);
+  const mode = polished.ok && viewed.get(key) !== "raw" ? "polished" : "raw";
+  const shown = mode === "polished" ? row.text : row.raw || row.text;
+
+  const item = el("div", "item");
+  const what = el("span", "what", shown);
+  what.title = shown;
+
+  const seg = el("span", "seg");
+  const rawBtn = segButton("Raw", mode === "raw", true, "");
+  const polBtn = segButton("Polished", mode === "polished", polished.ok, polished.why);
+  rawBtn.addEventListener("click", () => {
+    viewed.set(key, "raw");
+    renderHome(snapshot);
+  });
+  polBtn.addEventListener("click", () => {
+    if (!polished.ok) return;
+    viewed.set(key, "polished");
+    renderHome(snapshot);
+  });
+  seg.append(rawBtn.wrap || rawBtn, polBtn.wrap || polBtn);
+
+  const copy = el("button", "act", "Copy");
+  copy.type = "button";
+  copy.addEventListener("click", () => copyText(shown, copy));
+  item.append(el("span", "when", time), what, el("span", "tag", row.app || ""), seg, copy);
+  return item;
 }
 
 /// A segment of the Raw | Polished switch. A greyed-out one is wrapped so the
@@ -213,6 +250,7 @@ function option(value, label, disabled = false) {
 /// Words a minute, from what you said and how long you spoke. The arc is full
 /// at 200, which is about where very fast talkers sit.
 function renderInsights(next) {
+  renderStats(next.stats);
   const i = next.insights;
   if (!i) return;
   $("stat-speaking").textContent = i.speakingWpm ? String(i.speakingWpm) : "–";
@@ -226,6 +264,51 @@ function renderInsights(next) {
   $("stat-detail").textContent =
     `Across ${i.measured} dictation${i.measured === 1 ? "" : "s"}, measured on the raw transcript ` +
     "before any rewriting, from the time you actually spoke.";
+}
+
+/// Lifetime totals, the heat map of days, and the bars of where words went.
+function renderStats(stats) {
+  if (!stats) return;
+  $("tot-words").textContent = formatCount(stats.words);
+  $("tot-dictations").textContent = formatCount(stats.dictations);
+  $("tot-fixes").textContent = formatCount(stats.fixes);
+  $("tot-streak").textContent = String(stats.streak);
+  $("tot-streak-label").textContent = stats.longestStreak > stats.streak
+    ? `day streak · best ${stats.longestStreak}`
+    : "day streak";
+
+  // The heat map: one square a day, a column a week, Sunday at the top.
+  const days = stats.days || [];
+  const max = Math.max(1, ...days.map((d) => d.dictations));
+  const level = (n) => (n === 0 ? 0 : Math.min(4, 1 + Math.floor((n / max) * 3.999)));
+  const cells = [];
+  if (days.length) {
+    const lead = new Date(`${days[0].date}T12:00:00`).getDay();
+    for (let k = 0; k < lead; k += 1) cells.push(el("i", "cell blank"));
+  }
+  for (const day of days) {
+    const cell = el("i", `cell h${level(day.dictations)}`);
+    cell.title = `${day.date}: ${day.dictations} dictation${day.dictations === 1 ? "" : "s"}`;
+    cells.push(cell);
+  }
+  $("heat").replaceChildren(...cells);
+
+  // Where it went: bars against the busiest app.
+  const apps = stats.apps || [];
+  const top = Math.max(1, ...apps.map((a) => a.count));
+  $("apps").replaceChildren(
+    ...(apps.length
+      ? apps.map((app) => {
+          const row = el("div", "bar-row");
+          const track = el("span", "bar-track");
+          const fill = el("span", "bar-fill");
+          fill.style.width = `${Math.max(3, (app.count / top) * 100)}%`;
+          track.append(fill);
+          row.append(el("span", "bar-name", app.name), track, el("span", "bar-count", String(app.count)));
+          return row;
+        })
+      : [el("div", "empty", "Nothing yet. Apps you dictate into will be listed here.")]),
+  );
 }
 
 // ---- dictionary ----------------------------------------------------------------
@@ -440,6 +523,7 @@ function showTab(requested) {
   }
   $("heading").textContent = TITLES[name][0];
   $("subheading").textContent = TITLES[name][1];
+  if (name === "home" && snapshot) renderHome(snapshot);
   if (name === "settings") loadAi();
   // Re-read on every visit: a dictation that landed while another section was
   // showing must be in the list the moment Home is opened.
