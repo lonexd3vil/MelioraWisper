@@ -996,38 +996,32 @@ button.row:hover {
   opacity: 0.45;
 }
 
-/* A greyed-out control still answers a hover: the reason it is unavailable. */
+/* A greyed-out control still answers a hover: the reason it is unavailable,
+ * drawn by the page's one tooltip (see `.tipbox`), not inside the row. */
 .tipped {
-  position: relative;
   display: inline-flex;
 }
 
-.tipped::after {
-  content: attr(data-tip);
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  width: max-content;
-  max-width: 250px;
-  padding: 8px 11px;
-  border-radius: 9px;
+.tipbox {
+  position: fixed;
+  z-index: 50;
+  max-width: 260px;
+  padding: 9px 12px;
+  border-radius: 10px;
   background: var(--s-ink);
   color: var(--on-ink);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
-  white-space: normal;
-  text-align: left;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   opacity: 0;
   transform: translateY(3px);
   pointer-events: none;
   transition: opacity 140ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: 5;
 }
 
-.tipped:hover::after {
+.tipbox.is-on {
   opacity: 1;
   transform: none;
-  transition-delay: 160ms;
 }
 
 /* ---- motion --------------------------------------------------------------- */
@@ -1471,4 +1465,39 @@ html[data-theme="dark"] .select option {
 
 .main {
   padding-top: 26px;
+}
+
+/* A long dictation shows a few lines, then "Read more". */
+.item .body {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.item .what {
+  flex: none;
+}
+
+.item .what.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--clamp-lines, 5);
+  line-clamp: var(--clamp-lines, 5);
+  overflow: hidden;
+}
+
+.more {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  margin: 6px 0 0;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--violet);
+  cursor: default;
+}
+
+.more:hover {
+  text-decoration: underline;
 }
