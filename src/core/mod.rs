@@ -19,6 +19,7 @@ pub mod polish;
 pub mod recorder;
 pub mod session;
 pub mod snippets;
+pub mod stats;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -111,6 +112,8 @@ pub enum DictationEvent {
         /// How long the person spoke, in seconds: from the key going down to
         /// the stop, before any transcribing or polishing.
         seconds: f32,
+        /// Words the model corrected in this one, from its own count.
+        fixes: u32,
     },
     Pasted {
         text: String,
