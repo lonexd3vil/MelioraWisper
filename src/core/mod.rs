@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod dictation;
 pub mod dictionary;
 pub mod extconfig;
+pub mod context_backfill;
 pub mod history;
 pub mod hotkey;
 pub mod insights;
