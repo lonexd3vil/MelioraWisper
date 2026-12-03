@@ -360,6 +360,9 @@ function renderDictionary(next) {
   dict.words.forEach((word, index) => {
     rows.push(listItem(el("span", "what", word), "", "Remove", () => removeEntry("word", index)));
   });
+  $("dict-builtin").replaceChildren(
+    ...(next.builtinTerms || []).map((term) => el("span", "term", term)),
+  );
   $("dict-list").replaceChildren(
     ...(rows.length ? rows : [el("div", "empty", "No words yet. Add a name, a product, a term.")]),
   );
