@@ -977,6 +977,7 @@ impl Worker {
         // spoken and no Brain pass runs at all.
         let format = processed || crate::core::models::read_format_transcripts(&self.store);
         let polishing = Instant::now();
+        let mut fixes = 0u32;
         let (polished, fallback) = if format {
             match Bridge::connect(&self.data_root) {
                 Ok(bridge) => match bridge.polish(&system, &deterministic, &id) {
@@ -986,7 +987,9 @@ impl Worker {
                             reply.trim().chars().count()
                         );
                         check_serving_while_refused(&bridge);
-                        (crate::core::polish::plain_text(&reply), false)
+                        let (body, found) = crate::core::polish::split_fixes(&reply);
+                        fixes = found;
+                        (crate::core::polish::plain_text(&body), false)
                     }
                     Err(error) => {
                         if error.code() == "entitlement_required"
@@ -1053,6 +1056,7 @@ impl Worker {
                     chunked,
                     long,
                     seconds: self.manager.take_seconds(),
+                    fixes,
                 }));
             }
             InsertPlan::Skip => {
