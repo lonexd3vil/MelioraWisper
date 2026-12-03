@@ -291,6 +291,43 @@ pub fn place_at_pointer(
     true
 }
 
+/// Centre a window on the display the pointer is on, in one native frame.
+///
+/// Tauri's own `set_position` takes physical pixels converted with the scale
+/// of the window's *current* display, so a window moved from a Retina laptop
+/// screen to a 1× monitor landed half a screen away from where it was told —
+/// "opens on the second display, but stops midway". AppKit's frames are in one
+/// global point space with no per-display scale, so asking it directly is exact.
+/// The window is also kept inside the display's usable area.
+#[cfg(target_os = "macos")]
+pub fn center_on_pointer_screen(window: HostWindow, width: f32, height: f32) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::Bool;
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    let Some(ns_window) = window.ns_window() else {
+        return false;
+    };
+    let Some(visible) = pointer_visible_frame() else {
+        return false;
+    };
+    let size = CGSize {
+        width: f64::from(width).min(visible.size.width - 24.0).max(320.0),
+        height: f64::from(height).min(visible.size.height - 24.0).max(320.0),
+    };
+    let frame = CGRect {
+        origin: CGPoint {
+            x: visible.origin.x + (visible.size.width - size.width) / 2.0,
+            y: visible.origin.y + (visible.size.height - size.height) / 2.0,
+        },
+        size,
+    };
+    unsafe {
+        let _: () = msg_send![ns_window, setFrame: frame, display: Bool::YES];
+    }
+    true
+}
+
 /// Resize a window to the pill's card shape and place it, as one frame.
 ///
 /// This is one call on purpose. A resize followed by a move is two frames the
