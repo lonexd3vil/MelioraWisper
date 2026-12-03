@@ -66,24 +66,16 @@
         <div class="panes">
           <!-- Home: a greeting, yesterday's words, and where you stand. -->
           <section class="pane" id="pane-home">
-            <div class="home-grid">
-              <div class="home-main">
-                <div id="dictation"></div>
-                <div class="bar">
-                  <button class="ghost" id="clear-all" type="button">Clear history</button>
-                </div>
-              </div>
-              <aside class="home-side">
-                <div class="tile-card">
-                  <div class="big"><span id="home-words">0</span><small> total words</small></div>
-                  <div class="big"><span id="home-wpm">–</span><small> wpm</small></div>
-                  <div class="big"><span id="home-streak">0</span><small> day streak</small></div>
-                </div>
-                <div class="tile-card quiet-card">
-                  <div class="mini"><span id="home-fixes">0</span><small>words fixed by Meliora</small></div>
-                  <div class="mini"><span id="home-dictations">0</span><small>dictations in all</small></div>
-                </div>
-              </aside>
+            <div class="stat-grid">
+              <div class="stat-tile"><span id="home-words">0</span><small>total words</small></div>
+              <div class="stat-tile"><span id="home-wpm">–</span><small>words a minute</small></div>
+              <div class="stat-tile"><span id="home-streak">0</span><small>day streak</small></div>
+              <div class="stat-tile"><span id="home-fixes">0</span><small>words fixed by Meliora</small></div>
+              <div class="stat-tile"><span id="home-dictations">0</span><small>dictations in all</small></div>
+            </div>
+            <div id="dictation"></div>
+            <div class="bar">
+              <button class="ghost" id="clear-all" type="button">Clear history</button>
             </div>
           </section>
 
