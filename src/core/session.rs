@@ -153,6 +153,16 @@ impl ExtensionSession {
         (self.sink)(UiEvent::Session(SessionState::Ready {
             capabilities: health.capabilities.clone(),
         }));
+        // Hand over the history from before the desktop was told about
+        // dictation. Once per install, off the socket's path.
+        {
+            let root = self.data_root.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(n) = crate::core::context_backfill::run_once(&crate::core::store_dir(), &root) {
+                    eprintln!("meliora-wisper: told the desktop about {n} earlier dictations");
+                }
+            });
+        }
         self.run_socket(&info).await
     }
 
