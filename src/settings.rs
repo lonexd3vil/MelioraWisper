@@ -84,6 +84,8 @@ pub struct Snapshot {
     /// Lifetime totals, the heat map and the apps dictated into.
     pub stats: crate::core::stats::StatsView,
     pub dictionary: crate::core::dictionary::Dictionary,
+    /// Terms that ship with the app and are always spelled right.
+    pub builtin_terms: Vec<String>,
     pub snippets: Vec<crate::core::snippets::Snippet>,
     pub categories: Vec<CategoryRow>,
 }
@@ -157,6 +159,10 @@ pub fn snapshot(
         ),
         inputs: crate::inputs::list(),
         dictionary: crate::core::dictionary::Dictionary::load(store),
+        builtin_terms: crate::core::dictionary::BUILTIN_TERMS
+            .iter()
+            .map(|term| term.to_string())
+            .collect(),
         snippets: crate::core::snippets::Snippets::load(store).rows,
         categories: crate::core::polish::AppCategory::ALL
             .into_iter()
