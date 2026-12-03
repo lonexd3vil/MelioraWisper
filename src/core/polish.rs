@@ -238,7 +238,7 @@ Return only the finished text, with no quotes, labels or commentary.";
 pub fn processed_system(dictionary_hint: &str, app: &str, style: DictationStyle) -> String {
     let category = AppCategory::classify(app);
     let style = style.for_category(category);
-    let mut out = format!("{ASSISTANT_SYSTEM} {} {PLAIN_TEXT_RULE}", style.prompt());
+    let mut out = format!("{ASSISTANT_SYSTEM} {} {PLAIN_TEXT_RULE} {FIXES_RULE}", style.prompt());
     let hint = dictionary_hint.trim();
     if !hint.is_empty() {
         out.push_str(&format!(" {VOCABULARY_RULE} {hint}."));
@@ -249,6 +249,29 @@ pub fn processed_system(dictionary_hint: &str, app: &str, style: DictationStyle)
 /// Where the words land is a text box, not a renderer: nothing here may be
 /// Markdown. Said to the model, and enforced again by [plain_text].
 pub const PLAIN_TEXT_RULE: &str = "Write plain text only, as a person would type it into a message or document. Never use Markdown: no # headings, no ** or __ or * for emphasis, no backticks or code fences, no [text](link) links, no tables, no > quotes, no --- rules. Where the speaker lists things, use simple bullet points (\"• \") or numbers (\"1.\") on their own lines.";
+
+/// The structured part of an answer: how many words the model corrected.
+/// One last line, so it can be taken off the end without touching the text.
+pub const FIXES_RULE: &str = "After the finished text, end with one last line containing only #fixes=N, where N is how many words you corrected: spelling mistakes, mis-heard words, typos or names. Use #fixes=0 if you changed none. Nothing may follow that line.";
+
+/// Splits the model's `#fixes=N` line off its answer. An answer without one
+/// counts as no fixes, and the text is returned untouched.
+pub fn split_fixes(reply: &str) -> (String, u32) {
+    let trimmed = reply.trim_end();
+    let (body, last) = match trimmed.rfind('\n') {
+        Some(at) => (&trimmed[..at], trimmed[at + 1..].trim()),
+        None => ("", trimmed.trim()),
+    };
+    let lower = last.to_lowercase();
+    let Some(rest) = lower.strip_prefix('#').unwrap_or(&lower).trim().strip_prefix("fixes") else {
+        return (reply.to_string(), 0);
+    };
+    let number = rest.trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
+    match number.trim().parse::<u32>() {
+        Ok(count) => (body.trim_end().to_string(), count.min(999)),
+        Err(_) => (reply.to_string(), 0),
+    }
+}
 
 /// How the model is told to use the speaker's vocabulary. A bare "exact
 /// spellings" line left a mis-hearing alone: the model cannot know "Melura"
@@ -271,7 +294,7 @@ pub fn style_line(app: &str, style: &str) -> String {
 
 /// Build the full `system` field for the polish call.
 pub fn polish_system(dictionary_hint: &str, app: &str, style: &str) -> String {
-    let mut out = format!("{POLISH_SYSTEM} {PLAIN_TEXT_RULE}");
+    let mut out = format!("{POLISH_SYSTEM} {PLAIN_TEXT_RULE} {FIXES_RULE}");
     let hint = dictionary_hint.trim();
     if !hint.is_empty() {
         out.push_str(&format!(" {VOCABULARY_RULE} {hint}."));
@@ -621,6 +644,22 @@ mod tests {
     fn plain_words_and_arithmetic_are_left_alone() {
         let text = "Meet at 5 - 6 pm. It is 3 * 4 and snake_case stays.";
         assert_eq!(plain_text(text), text);
+    }
+
+    #[test]
+    fn the_fixes_line_is_taken_off_the_end_and_counted() {
+        assert_eq!(split_fixes("Hello there.\n#fixes=3"), ("Hello there.".to_string(), 3));
+        assert_eq!(split_fixes("A.\n\nB.\n#FIXES: 12\n"), ("A.\n\nB.".to_string(), 12));
+        assert_eq!(split_fixes("Only text."), ("Only text.".to_string(), 0));
+        assert_eq!(split_fixes("#fixes=2"), (String::new(), 2));
+        // A sentence that merely mentions fixes is not a marker.
+        assert_eq!(split_fixes("We need fixes today"), ("We need fixes today".to_string(), 0));
+    }
+
+    #[test]
+    fn both_prompts_ask_for_the_fixes_line() {
+        assert!(polish_system("", "Mail", "").contains("#fixes=N"));
+        assert!(processed_system("", "Mail", DictationStyle::Formal).contains("#fixes=N"));
     }
 
     #[test]
