@@ -1501,3 +1501,18 @@ html[data-theme="dark"] .select option {
 .more:hover {
   text-decoration: underline;
 }
+
+.terms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.term {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--s-line);
+  font-size: 12.5px;
+  color: var(--s-ink-2);
+}
