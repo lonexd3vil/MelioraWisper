@@ -416,23 +416,48 @@ fn show_settings(handle: &AppHandle, tab: &str) {
         return;
     };
     let _ = window.emit("wisper://settings-tab", tab);
-    // Open where the pill is: on a second display, Settings belongs there, not
-    // on the laptop screen the window was first centred on.
-    if let Some(monitor) = handle
-        .get_webview_window(PILL)
-        .and_then(|pill| pill.current_monitor().ok().flatten())
+    // Open where the pill is. The pill follows the pointer, and the click that
+    // asked for Settings has the pointer on it, so the display under the pointer
+    // is the pill's. On a Mac the host places the frame itself (see
+    // `host::center_on_pointer_screen`); elsewhere the pill's own monitor is used.
+    #[cfg(target_os = "macos")]
     {
-        let origin = monitor.position();
-        let size = monitor.size();
-        let scale = monitor.scale_factor();
-        let (w, h) = (SETTINGS_SIZE.0 * scale, SETTINGS_SIZE.1 * scale);
-        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            origin.x + ((size.width as f64 - w) / 2.).round() as i32,
-            origin.y + ((size.height as f64 - h) / 2.).round() as i32,
-        )));
+        let placed = host_window(&window)
+            .map(|native| {
+                host::center_on_pointer_screen(
+                    native,
+                    SETTINGS_SIZE.0 as f32,
+                    SETTINGS_SIZE.1 as f32,
+                )
+            })
+            .unwrap_or(false);
+        if !placed {
+            place_settings_on_pill_monitor(handle, &window);
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    place_settings_on_pill_monitor(handle, &window);
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+/// Centre Settings on the monitor the pill is on, in logical points: a position
+/// in physical pixels is read at the scale of whichever display the window is
+/// on now, which is the wrong one when the pill is on another display.
+fn place_settings_on_pill_monitor(handle: &AppHandle, window: &WebviewWindow) {
+    let Some(monitor) = handle
+        .get_webview_window(PILL)
+        .and_then(|pill| pill.current_monitor().ok().flatten())
+    else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let origin = monitor.position().to_logical::<f64>(scale);
+    let size = monitor.size().to_logical::<f64>(scale);
+    let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+        origin.x + (size.width - SETTINGS_SIZE.0) / 2.,
+        origin.y + (size.height - SETTINGS_SIZE.1) / 2.,
+    )));
 }
 
 /// Move the pill onto the display the pointer is on, bottom-centred above the
