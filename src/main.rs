@@ -75,6 +75,7 @@ struct Turn {
     chunked: bool,
     long: bool,
     seconds: f32,
+    fixes: u32,
 }
 
 struct Wisper {
@@ -947,9 +948,10 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             turn.long,
             turn.seconds,
             turn.fallback,
+            turn.fixes,
         )
     };
-    let (text, interim, app, long, seconds, fallback) = staged;
+    let (text, interim, app, long, seconds, fallback, fixes) = staged;
     let store = wisper.store.clone();
     let sink = wisper.sink.clone();
     let dictation = wisper.dictation.clone();
@@ -982,13 +984,30 @@ fn paste_current(handle: &AppHandle, wisper: &Arc<Wisper>) {
             }
         };
         let mut history = History::new(&store);
+        let before = history.rows.clone();
+        let heard = interim.split_whitespace().count() as u32;
+        let config = core::extconfig::current();
+        let engine = if config.transcription_engine.is_empty() {
+            config.default_engine
+        } else {
+            config.transcription_engine
+        };
         history.push_full(
             history_text(&interim, &text),
-            app,
+            app.clone(),
             interim.trim().to_string(),
             fallback,
-            interim.split_whitespace().count() as u32,
+            engine,
+            heard,
             seconds,
+        );
+        core::stats::Stats::record(
+            &store,
+            &before,
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+            &app,
+            u64::from(heard),
+            u64::from(fixes),
         );
         ClipboardHistory::record(&store, displaced, &text);
         let _ = dictation.since_stop_requested();
@@ -1060,6 +1079,7 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
             chunked,
             long,
             seconds,
+            fixes,
         }) => {
             if let Ok(mut turn) = wisper.turn.lock() {
                 turn.interim = raw.clone();
@@ -1070,6 +1090,7 @@ fn on_core_event(handle: &AppHandle, wisper: &Arc<Wisper>, event: UiEvent) {
                 turn.chunked = *chunked;
                 turn.long = *long;
                 turn.seconds = *seconds;
+                turn.fixes = *fixes;
             }
             paste_current(handle, wisper);
         }
