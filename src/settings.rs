@@ -43,6 +43,8 @@ pub struct DictationRow {
     pub raw: String,
     /// Meliora could not be reached to polish it.
     pub fallback: bool,
+    /// The speech engine that heard it.
+    pub engine: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -77,6 +79,10 @@ pub struct Snapshot {
     pub inputs: Vec<crate::inputs::InputRow>,
     /// Speaking speed against typing speed.
     pub insights: crate::core::insights::Insights,
+    /// The signed-in reader's first name, from Meliora Desktop.
+    pub first_name: String,
+    /// Lifetime totals, the heat map and the apps dictated into.
+    pub stats: crate::core::stats::StatsView,
     pub dictionary: crate::core::dictionary::Dictionary,
     pub snippets: Vec<crate::core::snippets::Snippet>,
     pub categories: Vec<CategoryRow>,
@@ -124,6 +130,7 @@ pub fn snapshot(
                 text: entry.text.clone(),
                 raw: entry.raw.clone(),
                 fallback: entry.fallback,
+                engine: entry.engine.clone(),
             })
             .collect(),
         clipboard: clipboard
@@ -143,6 +150,11 @@ pub fn snapshot(
         processed: crate::core::models::read_processed(store),
         style: crate::core::models::read_style(store),
         insights: crate::core::insights::compute(&history.rows),
+        first_name: crate::core::extconfig::current().first_name,
+        stats: crate::core::stats::view(
+            &crate::core::stats::Stats::load(store, &history.rows),
+            chrono::Local::now().date_naive(),
+        ),
         inputs: crate::inputs::list(),
         dictionary: crate::core::dictionary::Dictionary::load(store),
         snippets: crate::core::snippets::Snippets::load(store).rows,
