@@ -1039,6 +1039,18 @@ impl Worker {
         let polish = polishing.elapsed();
         match plan_insert(&raw, &insertion, &snippets) {
             InsertPlan::Paste(text) => {
+                // What was said, handed to the desktop so its memory can learn
+                // from it. Off the turn's path: a slow or refusing desktop must
+                // not delay the words reaching the page.
+                {
+                    let root = self.data_root.clone();
+                    let said = text.clone();
+                    std::thread::spawn(move || {
+                        if let Ok(bridge) = Bridge::connect(&root) {
+                            let _ = bridge.post_context(&said, &now_iso());
+                        }
+                    });
+                }
                 // The rest of the turn is the paste, which the view measures and
                 // logs; together the lines account for release to inserted text.
                 eprintln!(
@@ -1343,4 +1355,31 @@ mod tests {
         assert!(!partials_supported(&models, "not-installed"));
         assert!(!partials_supported(&[], ""));
     }
+}
+
+/// The current time as ISO-8601 UTC, without a date crate for one string.
+fn now_iso() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }
