@@ -90,6 +90,7 @@ function render(next) {
 /// polished text, with the raw transcript one click away; where there is no
 /// polished version the button is greyed out and says why.
 const viewed = new Map(); // history key -> "raw" | "polished"
+const expanded = new Set(); // history keys whose full text is showing
 
 function polishedState(row) {
   if (!row.raw) {
@@ -151,7 +152,27 @@ function renderHome(next) {
     nodes.push(label, card);
   }
   host.replaceChildren(...nodes);
+  requestAnimationFrame(measureClamps);
 }
+
+/// How many lines a dictation shows before "Read more": five in an ordinary
+/// window, fewer when the window is short, a few more when it is tall.
+function clampLines() {
+  const h = window.innerHeight;
+  return h < 520 ? 3 : h < 760 ? 5 : 7;
+}
+
+/// Shows "Read more" only where the text really is cut off.
+function measureClamps() {
+  document.documentElement.style.setProperty("--clamp-lines", String(clampLines()));
+  for (const what of document.querySelectorAll(".what")) {
+    const more = what.nextElementSibling;
+    if (!more) continue;
+    const open = !what.classList.contains("clamp");
+    more.hidden = open ? false : what.scrollHeight <= what.clientHeight + 1;
+  }
+}
+window.addEventListener("resize", () => requestAnimationFrame(measureClamps));
 
 function formatCount(n) {
   return n >= 10000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}K` : String(n);
@@ -165,8 +186,22 @@ function historyItem(row) {
   const shown = mode === "polished" ? row.text : row.raw || row.text;
 
   const item = el("div", "item");
-  const what = el("span", "what", shown);
-  what.title = shown;
+  const body = el("div", "body");
+  const what = el("div", "what clamp", shown);
+  const more = el("button", "more", "Read more");
+  more.type = "button";
+  more.hidden = true;
+  if (expanded.has(key)) {
+    what.classList.remove("clamp");
+    more.textContent = "Show less";
+  }
+  more.addEventListener("click", () => {
+    const open = what.classList.toggle("clamp") === false;
+    if (open) expanded.add(key);
+    else expanded.delete(key);
+    more.textContent = open ? "Show less" : "Read more";
+  });
+  body.append(what, more);
 
   const seg = el("span", "seg");
   const rawBtn = segButton("Raw", mode === "raw", true, "");
@@ -185,7 +220,7 @@ function historyItem(row) {
   const copy = el("button", "act", "Copy");
   copy.type = "button";
   copy.addEventListener("click", () => copyText(shown, copy));
-  item.append(el("span", "when", time), what, el("span", "tag", row.app || ""), seg, copy);
+  item.append(el("span", "when", time), body, el("span", "tag", row.app || ""), seg, copy);
   return item;
 }
 
@@ -199,8 +234,9 @@ function segButton(label, on, enabled, why) {
   button.setAttribute("aria-disabled", "true");
   button.classList.add("is-off");
   const wrap = el("span", "tipped");
-  wrap.dataset.tip = why;
   wrap.append(button);
+  wrap.addEventListener("mouseenter", () => showTipFor(wrap, why));
+  wrap.addEventListener("mouseleave", hideTip);
   button.wrap = wrap;
   return button;
 }
@@ -981,3 +1017,40 @@ $("theme").addEventListener("click", () => {
   localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
   applyTheme(dark);
 });
+
+
+// ---- tooltips ----------------------------------------------------------------------
+
+/// One tooltip for the whole window, positioned from the element's own box.
+/// A tooltip drawn inside its row was clipped by the card around the list; this
+/// one lives at the top of the page and can sit over anything.
+const tipBox = el("div", "tipbox");
+tipBox.setAttribute("role", "tooltip");
+document.body.append(tipBox);
+let tipTimer = 0;
+
+function showTipFor(target, text) {
+  window.clearTimeout(tipTimer);
+  tipTimer = window.setTimeout(() => {
+    tipBox.textContent = text;
+    tipBox.classList.add("is-on");
+    const box = target.getBoundingClientRect();
+    const tip = tipBox.getBoundingClientRect();
+    const margin = 10;
+    // Above the control; below it when there is no room above.
+    let top = box.top - tip.height - 8;
+    if (top < margin) top = box.bottom + 8;
+    // Right-aligned to the control, kept inside the window.
+    let left = box.right - tip.width;
+    left = Math.max(margin, Math.min(left, window.innerWidth - tip.width - margin));
+    tipBox.style.top = `${Math.round(top)}px`;
+    tipBox.style.left = `${Math.round(left)}px`;
+  }, 140);
+}
+
+function hideTip() {
+  window.clearTimeout(tipTimer);
+  tipBox.classList.remove("is-on");
+}
+window.addEventListener("blur", hideTip);
+document.addEventListener("scroll", hideTip, true);
