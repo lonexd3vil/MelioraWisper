@@ -28,6 +28,9 @@ pub struct HistoryRow {
     /// The Brain could not be reached, so `text` is only the dictionary's fix.
     #[serde(default)]
     pub fallback: bool,
+    /// The speech engine that heard it, as Meliora named it.
+    #[serde(default)]
+    pub engine: String,
 }
 
 pub struct History {
@@ -52,7 +55,7 @@ impl History {
     /// A dictation with what it took to say: the raw words and the seconds
     /// spoken, which is where the speaking speed comes from.
     pub fn push_timed(&mut self, text: String, app: String, raw_words: u32, seconds: f32) {
-        self.push_full(text, app, String::new(), false, raw_words, seconds);
+        self.push_full(text, app, String::new(), false, String::new(), raw_words, seconds);
     }
 
     /// A dictation with both of its versions: what was heard and what went in.
@@ -62,6 +65,7 @@ impl History {
         app: String,
         raw: String,
         fallback: bool,
+        engine: String,
         raw_words: u32,
         seconds: f32,
     ) {
@@ -76,6 +80,7 @@ impl History {
                 seconds,
                 raw,
                 fallback,
+                engine,
             },
         );
         self.rows.truncate(MAX_ROWS);
