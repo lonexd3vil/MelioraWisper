@@ -26,7 +26,53 @@ pub struct Correction {
     pub to: String,
 }
 
+/// Words and names that ship with the app, so they are spelled right from the
+/// first dictation without anyone adding them: the products and the studio.
+/// They are part of the binary, not of anyone's `dictionary.json`, which stays
+/// theirs to edit, and a word the person adds that is already here is not
+/// listed twice.
+pub const BUILTIN_TERMS: &[&str] = &[
+    "Meliora",
+    "Meliora Desktop",
+    "Meliora Cloud",
+    "Meliora Spotlight",
+    "Meliora Brain",
+    "MelioraWispr",
+    "Wispr",
+    "Oura",
+    "Oura Plus",
+    "Unravler",
+    "Unravler Media",
+];
+
+/// Mis-hearings that are not close enough in spelling for the near-miss rule,
+/// and plain words they must never be confused with, so only the sure ones.
+pub const BUILTIN_CORRECTIONS: &[(&str, &str)] = &[
+    ("melura", "Meliora"),
+    ("milliora", "Meliora"),
+    ("melyora", "Meliora"),
+    ("meleora", "Meliora"),
+    ("meliara", "Meliora"),
+    ("maliora", "Meliora"),
+    ("millyora", "Meliora"),
+    ("unraveler", "Unravler"),
+    ("unraveller", "Unravler"),
+    ("unravlr", "Unravler"),
+];
+
 impl Dictionary {
+    /// The single-word terms the near-miss rule looks for: the shipped ones and
+    /// the person's own words.
+    pub fn vocabulary(&self) -> Vec<String> {
+        let mut out: Vec<String> = BUILTIN_TERMS.iter().map(|t| t.to_string()).collect();
+        for word in &self.words {
+            if !out.iter().any(|known| known.eq_ignore_ascii_case(word.trim())) {
+                out.push(word.trim().to_string());
+            }
+        }
+        out
+    }
+
     pub fn path(store: &std::path::Path) -> PathBuf {
         store.join("dictionary.json")
     }
@@ -92,6 +138,8 @@ impl Dictionary {
     /// Every pair the polisher applies: explicit corrections plus each plain
     /// word mapped to itself (so the Brain hint carries the spelling).
     pub fn pairs(&self) -> Vec<(String, String)> {
+        // The person's own entries come first, so one of theirs wins over a
+        // shipped one for the same word.
         let mut out: Vec<(String, String)> = self
             .corrections
             .iter()
@@ -103,6 +151,12 @@ impl Dictionary {
             if !word.is_empty() {
                 out.push((word.to_string(), word.to_string()));
             }
+        }
+        for (from, to) in BUILTIN_CORRECTIONS {
+            out.push((from.to_string(), to.to_string()));
+        }
+        for term in BUILTIN_TERMS {
+            out.push((term.to_string(), term.to_string()));
         }
         out
     }
@@ -133,6 +187,26 @@ mod tests {
         dict.remove_word(0);
         dict.remove_correction(0);
         assert!(dict.words.is_empty() && dict.corrections.is_empty());
+    }
+
+    #[test]
+    fn the_products_are_spelled_right_with_an_empty_dictionary() {
+        use crate::core::polish::{apply_dictionary, apply_vocabulary};
+        let dict = Dictionary::default();
+        let said = "the Melura Desktop and the milliora cloud, unraveler media";
+        let fixed = apply_vocabulary(&apply_dictionary(said, &dict.pairs()), &dict.vocabulary());
+        assert_eq!(fixed, "the Meliora Desktop and the Meliora cloud, Unravler media");
+    }
+
+    #[test]
+    fn a_shipped_term_is_not_listed_twice_when_the_person_adds_it() {
+        let dict = Dictionary {
+            words: vec!["meliora".to_string(), "Zephyr".to_string()],
+            corrections: vec![],
+        };
+        let vocabulary = dict.vocabulary();
+        assert_eq!(vocabulary.iter().filter(|t| t.eq_ignore_ascii_case("meliora")).count(), 1);
+        assert!(vocabulary.contains(&"Zephyr".to_string()));
     }
 
     #[test]
