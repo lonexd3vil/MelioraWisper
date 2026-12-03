@@ -50,6 +50,7 @@ mod tests {
             seconds,
             raw: String::new(),
             fallback: false,
+            engine: String::new(),
         }
     }
 
