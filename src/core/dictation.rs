@@ -956,7 +956,7 @@ impl Worker {
     fn polish_and_emit(&self, generation: u64, raw: String, app: String, chunked: bool) {
         let dict = Dictionary::load(&self.store);
         let pairs = dict.pairs();
-        let deterministic = apply_vocabulary(&apply_dictionary(&raw, &pairs), &dict.words);
+        let deterministic = apply_vocabulary(&apply_dictionary(&raw, &pairs), &dict.vocabulary());
 
         // Processed Dictations: the assistant rewrites the whole dictation in
         // the chosen voice, and always runs, whatever the formatting toggle says.
