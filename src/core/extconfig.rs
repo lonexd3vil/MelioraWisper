@@ -30,6 +30,8 @@ pub struct ExtConfig {
     pub transcription_engine: String,
     /// What an empty engine resolves to today, for the window to say.
     pub default_engine: String,
+    /// The signed-in reader's first name, for a greeting; empty when signed out.
+    pub first_name: String,
 }
 
 fn slot() -> &'static Mutex<ExtConfig> {
@@ -89,6 +91,7 @@ pub fn apply(settings: &Value) -> bool {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        first_name: text("firstName"),
     };
     let Ok(mut config) = slot().lock() else {
         return false;
