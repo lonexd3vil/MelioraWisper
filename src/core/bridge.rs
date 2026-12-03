@@ -781,6 +781,16 @@ impl Bridge {
         )
     }
 
+    /// The same endpoint with a body the caller built (a batch).
+    pub fn post_context_events(&self, body: &Value) -> Result<Value, BridgeError> {
+        self.request(
+            reqwest::Method::POST,
+            "/v1/context/events",
+            Some(body),
+            CHAT_TIMEOUT,
+        )
+    }
+
     /// One non-streaming polish call: `target: brain`, no streaming, one id.
     /// The caller builds the system prompt in `core::polish`; this only sends it.
     pub fn polish(&self, system: &str, text: &str, id: &str) -> Result<String, BridgeError> {
