@@ -146,6 +146,74 @@ impl std::error::Error for BridgeError {}
 /// Engine ids are simple today (`parakeet-ultra`), and the encoding is still
 /// here because a model id is data from the desktop, not a constant this
 /// binary owns: an id with `&` or a space must not become a different request.
+/// One transcript line from a streaming session: a partial replaces the
+/// previous partial of the same `index`; the final closes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamSegment {
+    pub index: u64,
+    pub text: String,
+    pub is_final: bool,
+    pub speaker: Option<String>,
+}
+
+impl StreamSegment {
+    /// Read `{"segments": [...]}`, skipping entries that are not segments.
+    pub fn list(value: &Value) -> Vec<StreamSegment> {
+        value
+            .get("segments")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        Some(StreamSegment {
+                            index: item.get("index")?.as_u64()?,
+                            text: item.get("text")?.as_str()?.to_string(),
+                            is_final: item.get("final").and_then(Value::as_bool).unwrap_or(false),
+                            speaker: item
+                                .get("speaker")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Folds streamed segments into the running text: finals are kept in line
+/// order, and the open partial of the latest line is appended.
+#[derive(Debug, Default)]
+pub struct StreamText {
+    lines: std::collections::BTreeMap<u64, (String, bool)>,
+}
+
+impl StreamText {
+    pub fn apply(&mut self, segments: &[StreamSegment]) {
+        for segment in segments {
+            let closed = self
+                .lines
+                .get(&segment.index)
+                .is_some_and(|(_, done)| *done);
+            if closed && !segment.is_final {
+                continue; // a late partial never reopens a committed line
+            }
+            self.lines
+                .insert(segment.index, (segment.text.clone(), segment.is_final));
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.lines
+            .values()
+            .map(|(text, _)| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 fn encode_query(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -714,6 +782,57 @@ impl Bridge {
             .ok_or_else(|| BridgeError::Malformed("the live answer has no text".into()))
     }
 
+    /// Open a streaming transcription session:
+    /// `POST /v1/extensions/transcribe/stream`. The answer is the session id.
+    ///
+    /// A desktop that predates the route answers 404 or 501, which the caller
+    /// takes as "use the polling pass instead" ([`Bridge::live_transcribe`]).
+    pub fn stream_start(&self, model: Option<&str>) -> Result<String, BridgeError> {
+        let mut body = json!({});
+        if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+            body["model"] = Value::String(model.to_string());
+        }
+        let value = self.request(
+            reqwest::Method::POST,
+            "/v1/extensions/transcribe/stream",
+            Some(&body),
+            STATUS_TIMEOUT,
+        )?;
+        value
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| BridgeError::Malformed("the stream answer has no session".into()))
+    }
+
+    /// Send new audio (raw 16 kHz mono PCM16) and read back the segments the
+    /// desktop has produced since the last call.
+    pub fn stream_audio(
+        &self,
+        session: &str,
+        pcm: &[u8],
+    ) -> Result<Vec<StreamSegment>, BridgeError> {
+        let body = json!({ "audio_base64": STANDARD.encode(pcm) });
+        let value = self.request(
+            reqwest::Method::POST,
+            &format!("/v1/extensions/transcribe/stream/{session}/audio"),
+            Some(&body),
+            Duration::from_secs(20),
+        )?;
+        Ok(StreamSegment::list(&value))
+    }
+
+    /// Finish the session and read the remaining segments.
+    pub fn stream_finish(&self, session: &str) -> Result<Vec<StreamSegment>, BridgeError> {
+        let value = self.request(
+            reqwest::Method::POST,
+            &format!("/v1/extensions/transcribe/stream/{session}/finish"),
+            Some(&json!({})),
+            Duration::from_secs(20),
+        )?;
+        Ok(StreamSegment::list(&value))
+    }
+
     /// The installed batch STT models from `GET /v1/extensions/models?kind=stt`.
     pub fn stt_models(&self) -> Result<Vec<crate::core::models::SttModel>, BridgeError> {
         let value = self.request(
@@ -842,6 +961,43 @@ impl Bridge {
 
 #[cfg(test)]
 mod tests {
+    use super::{StreamSegment, StreamText};
+    use serde_json::json;
+
+    #[test]
+    fn stream_segments_are_read_and_junk_is_skipped() {
+        let value = json!({"segments": [
+            {"index": 0, "text": "hello", "final": false},
+            {"index": 0, "text": "hello there", "final": true, "speaker": "Speaker 1"},
+            {"text": "no index"},
+            "not an object"
+        ]});
+        let list = StreamSegment::list(&value);
+        assert_eq!(list.len(), 2);
+        assert!(list[1].is_final);
+        assert_eq!(list[1].speaker.as_deref(), Some("Speaker 1"));
+        assert!(StreamSegment::list(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn running_text_keeps_finals_and_replaces_the_open_partial() {
+        let seg = |index, text: &str, is_final| StreamSegment {
+            index,
+            text: text.into(),
+            is_final,
+            speaker: None,
+        };
+        let mut text = StreamText::default();
+        text.apply(&[seg(0, "hello", false)]);
+        text.apply(&[seg(0, "hello there", false)]);
+        assert_eq!(text.text(), "hello there");
+        text.apply(&[seg(0, "hello there.", true), seg(1, "how", false)]);
+        assert_eq!(text.text(), "hello there. how");
+        // A partial that arrives late never reopens a committed line.
+        text.apply(&[seg(0, "stale", false)]);
+        assert_eq!(text.text(), "hello there. how");
+    }
+
     use super::*;
 
     fn discovery_json(protocol: u32, port: u16, token: &str) -> String {
