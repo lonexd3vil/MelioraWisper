@@ -1039,6 +1039,32 @@ impl LocalRecorder {
             .unwrap_or(0)
     }
 
+    /// The audio captured since device-sample offset [from], as raw 16 kHz mono
+    /// little-endian PCM16 with no header, and the offset to pass next time.
+    ///
+    /// This is what feeds the desktop's streaming route: each call carries only
+    /// what is new, so a long take costs the same per second at the end as at
+    /// the start. `None` when less than a tenth of a second has arrived.
+    pub fn pcm_since(&self, from: usize) -> Option<(Vec<u8>, usize)> {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let active = active.as_ref()?;
+        let channels = active.channels.max(1);
+        let samples = active
+            .samples
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let end = samples.len() - samples.len() % channels;
+        let from = from.min(end);
+        if end - from < (active.rate as usize / 10) * channels {
+            return None;
+        }
+        let wav = wav_16k_mono(&samples[from..end], channels, active.rate);
+        Some((wav[44..].to_vec(), end))
+    }
+
     /// Take the next finished chunk of the current recording, as a 16 kHz mono
     /// WAV, and advance the boundary past it.
     ///
