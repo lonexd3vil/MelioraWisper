@@ -500,6 +500,13 @@ impl DictationManager {
             if !supported {
                 return;
             }
+            // The desktop's own sliding window, when it has one: audio goes up
+            // once, only what is new, and partial and final lines come back.
+            // An older desktop answers 404/501 and the polling loop below runs.
+            let selected_model = (!selected.trim().is_empty()).then(|| selected.clone());
+            if this.stream_partials(generation, selected_model.as_deref()) {
+                return;
+            }
             let mut last_frames = 0usize;
             // The pace follows the engine: a transcriber that answers in a
             // tenth of a second is asked every 700 ms and the words stream in
@@ -569,6 +576,57 @@ impl DictationManager {
                 }
             }
         });
+    }
+
+    /// Live words from the desktop's streaming route. Returns false when the
+    /// route is not there (the caller falls back to polling), true when this
+    /// loop ran the turn, whether it ended cleanly or not.
+    fn stream_partials(self: &Arc<Self>, generation: u64, model: Option<&str>) -> bool {
+        let Ok(bridge) = Bridge::connect(&self.data_root) else {
+            return false;
+        };
+        let session = match bridge.stream_start(model) {
+            Ok(id) => id,
+            Err(error) => {
+                // 404/405/501: no such route here. Anything else (cloud-only
+                // engine, no model) also means polling is the only option.
+                eprintln!("meliora-wisper: no streaming route, polling instead: {error}");
+                return false;
+            }
+        };
+        let mut from = 0usize;
+        let mut text = crate::core::bridge::StreamText::default();
+        loop {
+            std::thread::sleep(STREAM_INTERVAL);
+            if !self.is_current(generation) || self.phase() != TurnPhase::Listening {
+                break;
+            }
+            let Some((pcm, next)) = self.recorder.pcm_since(from) else {
+                continue;
+            };
+            match bridge.stream_audio(&session, &pcm) {
+                Ok(segments) => {
+                    from = next;
+                    text.apply(&segments);
+                    let running = text.text();
+                    if !running.is_empty() && self.is_current(generation) {
+                        (self.sink)(UiEvent::Interim { text: running });
+                    }
+                }
+                Err(error) => {
+                    // Not retried with the same audio: the offset is kept, so
+                    // the next pass resends it together with what is new.
+                    if !error.retryable() {
+                        eprintln!("meliora-wisper: live stream stopped: {error}");
+                        break;
+                    }
+                }
+            }
+        }
+        // The session is closed whatever ended the turn; its text is display
+        // only, the transcript still comes from the finished clip.
+        let _ = bridge.stream_finish(&session);
+        true
     }
 
     pub fn cancel(self: &Arc<Self>) {
@@ -1085,6 +1143,10 @@ impl Worker {
 /// eight seconds) and the release's tail: three seconds keeps the preview
 /// moving without starving the calls that produce the transcript.
 const PARTIAL_INTERVAL: Duration = Duration::from_millis(3_000);
+
+/// How often new audio is sent to the streaming route. The desktop decodes a
+/// sliding window every 500 ms; sending a little faster keeps it fed.
+const STREAM_INTERVAL: Duration = Duration::from_millis(400);
 
 /// The quickest a live pass is repeated, for an engine that answers at once.
 const PARTIAL_INTERVAL_MIN: Duration = Duration::from_millis(700);
