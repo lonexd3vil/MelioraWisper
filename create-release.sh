@@ -178,7 +178,25 @@ done
 args=(--releases-dir releases --app "$APP_ID" --app-name "$APP_NAME"
       --version "$VERSION" --tag "$TAG" --channel "$CHANNEL" --base-url "$BASE_URL")
 for asset in "${ASSETS[@]}"; do args+=(--asset "$asset"); done
-[ -n "$NOTES" ] && args+=(--notes-file "$NOTES")
+# Notes are never left out: without --notes the release gets the commits since
+# the previous tag and the SHA-256 of every file, the shape Meliora Desktop's
+# releases carry.
+if [ -z "$NOTES" ]; then
+  mkdir -p "$DIST_DIR"
+  NOTES="$DIST_DIR/release-notes-${VERSION%%+*}.md"
+  {
+    printf '## What changed in %s\n\n' "${VERSION%%+*}"
+    PREV="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+    if [ -n "$PREV" ] && [ "$PREV" != "$TAG" ]; then RANGE="$PREV..HEAD"; else RANGE="-20"; fi
+    git log --no-merges --pretty='- %h %s' $RANGE 2>/dev/null || true
+    printf '\n## Build files\n\nBuilt locally on %s. Version `%s`.\n\n| File | SHA-256 |\n| --- | --- |\n' "$(uname -sm)" "$VERSION"
+    for asset in "${ASSETS[@]}"; do
+      path="${asset#*=}"
+      printf '| `%s` | `%s` |\n' "$(basename "$path")" "$(cut -d' ' -f1 "$path.sha256" 2>/dev/null)"
+    done
+  } > "$NOTES"
+fi
+args+=(--notes-file "$NOTES")
 
 python3 tool/updates_manifest.py "${args[@]}"
 
