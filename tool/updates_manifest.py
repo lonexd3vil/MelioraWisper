@@ -249,6 +249,11 @@ def main(argv: list[str]) -> int:
             print(f"updates_manifest.py: {raw} does not exist", file=sys.stderr)
             return 1
         shutil.copy2(source, target / source.name)
+        # The checksum travels with the file it describes: the release folder is
+        # what gets uploaded, so a sidecar left in the build directory is lost.
+        sidecar = source.with_name(source.name + ".sha256")
+        if sidecar.is_file():
+            shutil.copy2(sidecar, target / sidecar.name)
         platforms[source.name] = platform.strip()
 
     if args.notes_file:
