@@ -189,3 +189,27 @@ cargo fmt --check
 assembly, snippet expansion, history capping, bridge protocol gating and token
 redaction. A human still checks: the pill edge/seam/blur, the microphone prompt, one
 paste into a real third-party app, and the four gate sentences.
+
+## Listing in Meliora Store
+
+How Meliora Whisper gets from a build to a Products entry in Global Admin. The full flow
+for every kind of product is in the Project Meliora superproject's `releasing-products.md`.
+
+1. **Release.** `./create-release.sh --version <x.y.z>` (add `--no-build` to reuse
+   `dist/`) writes `releases/v<x.y.z>/` with the macOS and Windows build zips from `dist/`, a `.sha256` for each,
+   `notes.md` and `updates.json`, plus the root `releases/updates.json`. A tag
+   `v<x.y.z>` does the same on CircleCI and uploads it when the bucket variables
+   are set (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+   `RELEASES_BUCKET`).
+2. **Upload** `releases/updates.json` and `releases/v<x.y.z>/` to the product's
+   bucket (public base `https://assests.meliora.unravler.eu.org`). The **Add a product** modal can upload them
+   too: Files & bucket → drop the folder.
+3. **Add a product** (Products → Add a product):
+   * Type **Extension**, platforms macOS and Windows, Storage bucket = the bucket from step 2.
+   * Leave Download empty to take it from the latest release.
+   * Media: upload the icon and banner; they are stored under
+     `products/<slug>/icon/` and `products/<slug>/banner/`.
+   * **Install** stays off: Whisper is downloaded as a zip.
+4. **Check** the entry: the Versions list shows the release, and
+   `./create-release.sh --verify` (where available) or `shasum -a 256 -c <file>.sha256`
+   matches the published checksum.
