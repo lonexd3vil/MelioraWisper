@@ -6,14 +6,13 @@ version: 2.1
 #   build-macos    cargo test, ./build.sh --mac -> MelioraWisper.app zipped
 #   build-windows  cargo test, ./build.sh --windows -> MelioraWisper.exe
 #   publish        writes the releases/ tree and attaches the assets; uploads
-#                  to the bucket when its credentials are configured
+#                  to the bucket (the job fails when its credentials are missing)
 #
 # Environment (CircleCI project settings):
 #   TOKEN / GH_TOKEN        GitHub token with Contents: read and write
-#   R2_ACCOUNT_ID           Cloudflare account id          (optional)
-#   R2_ACCESS_KEY_ID        R2 access key id               (optional)
-#   R2_SECRET_ACCESS_KEY    R2 secret access key           (optional)
-#   RELEASES_BUCKET         bucket that serves releases    (optional)
+#   R2_ACCOUNT_ID           Cloudflare account id
+#   R2_ADMIN_TOKEN          Cloudflare API token with R2 write access
+#   UPDATES_BUCKET          bucket that serves releases
 #   RELEASES_BASE_URL       public host of that bucket     (optional)
 
 executors:
@@ -196,25 +195,27 @@ jobs:
           name: Upload to the releases bucket
           command: |
             set -euo pipefail
-            if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${RELEASES_BUCKET:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ]; then
-              echo "Bucket credentials are not configured — skipping upload."
-              echo "Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and RELEASES_BUCKET."
-              exit 0
-            fi
+            # R2_ACCOUNT_ID, R2_ADMIN_TOKEN and UPDATES_BUCKET come from the
+            # project environment; the S3 key pair is derived from the token.
+            # A missing value fails the step instead of skipping it: a green
+            # job must mean the update channel moved.
+            for name in R2_ACCOUNT_ID R2_ADMIN_TOKEN UPDATES_BUCKET; do
+              eval "value=\${$name:-}"
+              [ -n "$value" ] || { echo "Set $name in this project's CircleCI environment; nothing was uploaded."; exit 1; }
+            done
             pip install --quiet awscli
-            export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
-            export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+            eval "$(python3 tool/r2_credentials.py)"
             endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
             folder="releases/v${CIRCLE_TAG#v}"
-            aws --endpoint-url "$endpoint" s3 cp "releases/updates.json" "s3://${RELEASES_BUCKET}/updates.json" \
+            aws --endpoint-url "$endpoint" s3 cp "releases/updates.json" "s3://${UPDATES_BUCKET}/updates.json" \
               --content-type application/json
-            aws --endpoint-url "$endpoint" s3 cp "$folder/updates.json" "s3://${RELEASES_BUCKET}/v${CIRCLE_TAG#v}/updates.json" \
+            aws --endpoint-url "$endpoint" s3 cp "$folder/updates.json" "s3://${UPDATES_BUCKET}/v${CIRCLE_TAG#v}/updates.json" \
               --content-type application/json
             for f in "$folder"/*; do
               case "$f" in *.json) continue ;; esac
-              aws --endpoint-url "$endpoint" s3 cp "$f" "s3://${RELEASES_BUCKET}/v${CIRCLE_TAG#v}/$(basename "$f")"
+              aws --endpoint-url "$endpoint" s3 cp "$f" "s3://${UPDATES_BUCKET}/v${CIRCLE_TAG#v}/$(basename "$f")"
             done
-            echo "uploaded v${CIRCLE_TAG#v} to ${RELEASES_BUCKET}"
+            echo "uploaded v${CIRCLE_TAG#v} to ${UPDATES_BUCKET}"
       - run:
           name: Publish the GitHub release
           command: |
