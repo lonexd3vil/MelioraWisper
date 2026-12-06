@@ -199,8 +199,8 @@ for every kind of product is in the Project Meliora superproject's `releasing-pr
    `dist/`) writes `releases/v<x.y.z>/` with the macOS and Windows build zips from `dist/`, a `.sha256` for each,
    `notes.md` and `updates.json`, plus the root `releases/updates.json`. A tag
    `v<x.y.z>` does the same on CircleCI and uploads it when the bucket variables
-   are set (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
-   `RELEASES_BUCKET`).
+   are set (`R2_ACCOUNT_ID`, `R2_ADMIN_TOKEN` and `UPDATES_BUCKET`; the S3 key
+   pair is derived from the Cloudflare token) and fails when any is missing.
 2. **Upload** `releases/updates.json` and `releases/v<x.y.z>/` to the product's
    bucket (public base `https://assests.meliora.unravler.eu.org`). The **Add a product** modal can upload them
    too: Files & bucket → drop the folder.
