@@ -4,7 +4,7 @@ version: 2.1
 # -------------------------
 #   prepare        the tag must equal v<Cargo.toml version>
 #   build-macos    cargo test, ./build.sh --mac -> MelioraWisper.app zipped
-#   build-windows  cargo test, ./build.sh --windows -> MelioraWisper.exe
+#   (Windows is not built for now: only Desktop and the Brain ship there.)
 #   publish        writes the releases/ tree and attaches the assets; uploads
 #                  to the bucket (the job fails when its credentials are missing)
 #
@@ -126,54 +126,6 @@ jobs:
           paths:
             - dist
 
-  build-windows:
-    machine:
-      image: windows-server-2022-gui:current
-    resource_class: windows.medium
-    shell: powershell
-    steps:
-      - run:
-          name: Check out without rewriting line endings
-          command: git config --global core.autocrlf false
-      - checkout
-      - run:
-          name: Install Rust
-          command: |
-            $ErrorActionPreference = 'Stop'
-            if (-not (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe")) {
-              curl.exe -sSf -o rustup-init.exe https://win.rustup.rs/x86_64
-              .\rustup-init.exe -y --profile minimal --default-toolchain stable
-            }
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            cargo --version
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - run:
-          name: Test, build and package the .exe
-          no_output_timeout: 40m
-          shell: bash
-          command: |
-            set -euo pipefail
-            export PATH="$USERPROFILE/.cargo/bin:$PATH"
-            cargo test
-            ./build.sh --windows
-            mkdir -p dist
-            mv "dist/MelioraWisper.exe" "dist/MelioraWisper-${CIRCLE_TAG}-windows-x64.exe"
-      - run:
-          name: Checksum the installer
-          shell: bash
-          command: |
-            set -euo pipefail
-            cd dist
-            f="MelioraWisper-${CIRCLE_TAG}-windows-x64.exe"
-            sha256sum "$f" > "$f.sha256"
-            ls -l
-      - store_artifacts:
-          path: dist
-      - persist_to_workspace:
-          root: .
-          paths:
-            - dist
-
   publish:
     docker:
       - image: cimg/python:3.12
@@ -188,7 +140,6 @@ jobs:
             chmod +x create-release.sh
             ./create-release.sh --version "${CIRCLE_TAG#v}" --no-build \
               --asset "macos=dist/MelioraWisper-${CIRCLE_TAG}-macos.zip" \
-              --asset "windows-x64=dist/MelioraWisper-${CIRCLE_TAG}-windows-x64.exe" \
               --base-url "${RELEASES_BASE_URL:-https://assests.meliora.unravler.eu.org}"
             find releases -maxdepth 2 -type f | sort
       - run:
@@ -278,15 +229,8 @@ workflows:
               only: /^v.*/
             branches:
               ignore: /.*/
-      - build-windows:
-          requires: [prepare]
-          filters:
-            tags:
-              only: /^v.*/
-            branches:
-              ignore: /.*/
       - publish:
-          requires: [build-macos, build-windows]
+          requires: [build-macos]
           filters:
             tags:
               only: /^v.*/
