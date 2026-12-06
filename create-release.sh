@@ -176,7 +176,7 @@ done
 # ---- the releases tree ---------------------------------------------------
 
 args=(--releases-dir releases --app "$APP_ID" --app-name "$APP_NAME"
-      --version "$VERSION" --tag "$TAG" --channel "$CHANNEL" --base-url "$BASE_URL")
+      --version "$VERSION" --tag "$TAG" --channel "$CHANNEL" --base-url "$(case "$BASE_URL" in *://*) printf %s "$BASE_URL" ;; *) printf https://%s "$BASE_URL" ;; esac)")
 for asset in "${ASSETS[@]}"; do args+=(--asset "$asset"); done
 # Notes are never left out: without --notes the release gets the commits since
 # the previous tag and the SHA-256 of every file, the shape Meliora Desktop's
