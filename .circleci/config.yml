@@ -199,17 +199,30 @@ jobs:
               if [ "$code" != "201" ]; then
                 echo "Failed to create release (HTTP $code):"; cat /tmp/created.json; exit 1
               fi
+              id="$(python3 -c 'import json; print(json.load(open("/tmp/created.json"))["id"])')"
               upload="$(python3 -c 'import json; print(json.load(open("/tmp/created.json"))["upload_url"].split("{")[0])')"
             else
               echo "Failed to look up release (HTTP $code):"; cat /tmp/release.json; exit 1
             fi
             folder="releases/v${tag#v}"
+            # Idempotent: a re-run of this job meets a release that already
+            # holds these files, and GitHub answers a second upload of the same
+            # name with HTTP 422. Replace the asset instead of failing on it.
+            curl -fsS -H "Authorization: Bearer $token" "$api/repos/$repo/releases/$id/assets?per_page=100" > /tmp/assets.json
             for f in "$folder"/*; do
               name="$(basename "$f")"
               case "$name" in *.json) continue ;; esac
-              curl -fsS -X POST -H "Authorization: Bearer $token" \
+              existing="$(python3 -c 'import json,sys; print(next((str(a["id"]) for a in json.load(open("/tmp/assets.json")) if a["name"]==sys.argv[1]), ""))' "$name")"
+              if [ -n "$existing" ]; then
+                curl -fsS -X DELETE -H "Authorization: Bearer $token" "$api/repos/$repo/releases/assets/$existing"
+                echo "replacing $name"
+              fi
+              code="$(curl -sS -o /tmp/upload.json -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
                 -H 'Content-Type: application/octet-stream' \
-                --data-binary @"$f" "$upload?name=$name" >/dev/null
+                --data-binary @"$f" "$upload?name=$name")"
+              if [ "$code" != "201" ]; then
+                echo "Failed to attach $name (HTTP $code):"; cat /tmp/upload.json; exit 1
+              fi
               echo "attached $name"
             done
 
