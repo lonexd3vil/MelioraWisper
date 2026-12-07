@@ -1,23 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#1B1310"/>
-      <stop offset="1" stop-color="#070404"/>
-    </linearGradient>
-    <linearGradient id="ribbon" x1="271" y1="722" x2="753" y2="302" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#E8A46F"/>
-      <stop offset="1" stop-color="#BF5F3B"/>
-    </linearGradient>
-    <radialGradient id="halo" cx="512" cy="512" r="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#E0915F" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#E0915F" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="tileclip"><rect x="0" y="0" width="1024" height="1024" rx="0"/></clipPath>
-  </defs>
-  <rect x="0" y="0" width="1024" height="1024" rx="0" fill="url(#tile)"/>
-  <g clip-path="url(#tileclip)"><circle cx="512" cy="512" r="330" fill="url(#halo)"/></g>
-  <rect x="0" y="0" width="1024" height="1024" rx="0" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="3"/>
-  <g transform="translate(512 512) scale(1.243) translate(-512 -512)"><rect x="319" y="468" width="104" height="230" rx="52" transform="rotate(20 371 583)" fill="url(#ribbon)"/>
-  <rect x="460" y="382" width="104" height="300" rx="52" transform="rotate(20 512 532)" fill="url(#ribbon)"/>
-  <rect x="601" y="296" width="104" height="370" rx="52" transform="rotate(20 653 481)" fill="url(#ribbon)"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#101014"/>
+  <rect x="203" y="88" width="106" height="230" rx="53" fill="#8FE5C8"/>
+  <rect x="240" y="300" width="32" height="72" fill="#8FE5C8"/>
+  <rect x="168" y="362" width="176" height="34" rx="17" fill="#8FE5C8"/>
 </svg>
