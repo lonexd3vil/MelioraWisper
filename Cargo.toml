@@ -1,6 +1,6 @@
 [package]
 name = "meliora-wisper"
-version = "0.1.2"
+version = "0.1.3"
 description = "MelioraWisper — a Wispr-Flow-like dictate-anywhere voice extension for Meliora, drawn in a Tauri webview"
 authors = ["Meliora"]
 edition = "2021"
