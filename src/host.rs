@@ -1173,15 +1173,46 @@ pub fn frontmost_app() -> String {
 
 /// The slow way to ask which app is frontmost: a `System Events` spawn. Kept as
 /// the fallback for a worker thread that has no cached answer, not as the path.
+///
+/// Bounded: `System Events` can wait on an Automation permission prompt that no
+/// one will ever answer (a headless build machine, a locked session), and an
+/// unbounded wait here held the paste's focus wait, and every test that reaches
+/// it, for as long as the process lived. Past the limit the answer is "unknown",
+/// the same empty string a failed query gives.
 #[cfg(target_os = "macos")]
 fn osascript_frontmost() -> String {
-    std::process::Command::new("osascript")
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    const LIMIT: std::time::Duration = std::time::Duration::from_millis(1500);
+    let Ok(mut child) = Command::new("osascript")
         .args(["-e", "tell application \"System Events\" to get name of first application process whose frontmost is true"])
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return String::new();
+    };
+    let deadline = std::time::Instant::now() + LIMIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return String::new();
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    out.trim().to_string()
 }
 
 #[cfg(test)]
