@@ -19,7 +19,7 @@ executors:
   macos:
     macos:
       xcode: "26.6"
-      resource_class: macos.m1.medium.gen1
+    resource_class: m4pro.medium
 
 commands:
   require-tag-version:
