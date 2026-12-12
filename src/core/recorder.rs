@@ -948,6 +948,31 @@ impl LocalRecorder {
         slice(&paused.samples, paused.channels, paused.rate)
     }
 
+    /// Read the take so far, live or paused, without copying it: [read] gets
+    /// the interleaved samples, the channel count and the device rate, under
+    /// the capture's own lock. Keep it short; the microphone thread writes
+    /// through the same lock.
+    pub fn with_take<R>(&self, read: impl FnOnce(&[f32], usize, u32) -> R) -> Option<R> {
+        let view = |samples: &Arc<Mutex<Vec<f32>>>, channels: usize, rate: u32| {
+            let samples = samples.lock().unwrap_or_else(|error| error.into_inner());
+            read(&samples, channels.max(1), rate)
+        };
+        if let Some(active) = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+        {
+            return Some(view(&active.samples, active.channels, active.rate));
+        }
+        let paused = self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let paused = paused.as_ref()?;
+        Some(view(&paused.samples, paused.channels, paused.rate))
+    }
+
     /// Give up on the current capture: close the stream and drop the samples.
     pub fn discard(&self) {
         if let Some(active) = self
@@ -1229,7 +1254,7 @@ fn capture(
     Ok(())
 }
 
-fn wav_16k_mono(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
+pub fn wav_16k_mono(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
     let mono: Vec<f32> = if channels <= 1 {
         samples.to_vec()
     } else {
