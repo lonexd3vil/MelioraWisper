@@ -20,6 +20,7 @@ pub mod models;
 pub mod polish;
 pub mod recorder;
 pub mod retry;
+pub mod segments;
 pub mod session;
 pub mod snippets;
 pub mod vad;
@@ -96,6 +97,14 @@ pub enum DictationEvent {
     /// are on their way to be transcribed. The pill goes to its working state
     /// at once instead of holding a flat waveform until the answer arrives.
     Finishing,
+    /// What the background transcription is doing: `working` (segments are
+    /// being answered), `preparing` (the speech model is getting ready),
+    /// `waiting` (the desktop asked for a pause) or `fellBack`.
+    Status {
+        state: String,
+        pending: usize,
+        seconds: u64,
+    },
     /// A second tap continued the take that `Finishing` announced.
     Resumed,
     Ready {
