@@ -19,7 +19,11 @@ pub enum Failure {
     RateLimited { wait: Option<Duration> },
     /// The engine is still loading or downloading its weights. Watch its state
     /// until it is ready, then ask again; this is not a failure to count.
-    Preparing,
+    Preparing { wait: Option<Duration> },
+    /// The desktop is there but the answer did not come inside the time this
+    /// request was given: a slow Mac, or a long segment on a big model. The
+    /// next try is given longer, not asked again at once.
+    TimedOut,
     /// A hiccup worth another try: a timeout, a 5xx, the desktop restarting.
     Transient,
     /// The chosen engine cannot run (failed to load, unknown, removed). Ask
@@ -53,7 +57,9 @@ impl Failure {
         }
         match error {
             BridgeError::Http { status, .. } => match (*status, code) {
-                (_, "model_preparing") => Self::Preparing,
+                (_, "model_preparing") => Self::Preparing {
+                    wait: error.retry_after(),
+                },
                 (_, "model_failed") => Self::EngineUnavailable,
                 (429, _) | (_, "rate_limited") => Self::RateLimited {
                     wait: error.retry_after(),
@@ -66,6 +72,7 @@ impl Failure {
             },
             // A desktop that is closed or restarting comes back; a protocol
             // mismatch does not.
+            BridgeError::TimedOut(_) => Self::TimedOut,
             BridgeError::NotRunning(_) => Self::Transient,
             BridgeError::Protocol(message) => Self::Refused(message.clone()),
             BridgeError::Malformed(_) => Self::Transient,
@@ -74,7 +81,10 @@ impl Failure {
 
     /// Whether this failure should be counted against the segment's tries.
     pub fn counts(&self) -> bool {
-        matches!(self, Self::Transient | Self::RateLimited { .. })
+        matches!(
+            self,
+            Self::Transient | Self::TimedOut | Self::RateLimited { .. }
+        )
     }
 }
 
@@ -185,7 +195,11 @@ pub fn plain_message(failure: &Failure) -> String {
             "Meliora Desktop is busy with other requests. Your recording is kept — try again in a moment."
                 .into()
         }
-        Failure::Preparing => {
+        Failure::TimedOut => {
+            "This Mac is taking a long time to write your words. Your recording is kept — try again."
+                .into()
+        }
+        Failure::Preparing { .. } => {
             "The speech model is still getting ready. Your recording is kept — try again when it is ready."
                 .into()
         }
@@ -221,8 +235,14 @@ mod tests {
             }
         );
         assert_eq!(
-            Failure::of(&http(503, "model_preparing", None)),
-            Failure::Preparing
+            Failure::of(&http(503, "model_preparing", Some(2))),
+            Failure::Preparing {
+                wait: Some(Duration::from_secs(2))
+            }
+        );
+        assert_eq!(
+            Failure::of(&BridgeError::TimedOut("slow".into())),
+            Failure::TimedOut
         );
         assert_eq!(
             Failure::of(&http(502, "model_failed", None)),
@@ -241,7 +261,8 @@ mod tests {
 
     #[test]
     fn preparing_and_engine_switches_do_not_spend_tries() {
-        assert!(!Failure::Preparing.counts());
+        assert!(!Failure::Preparing { wait: None }.counts());
+        assert!(Failure::TimedOut.counts());
         assert!(!Failure::EngineUnavailable.counts());
         assert!(Failure::Transient.counts());
     }
@@ -299,7 +320,7 @@ mod tests {
     fn messages_are_plain_words() {
         for failure in [
             Failure::RateLimited { wait: None },
-            Failure::Preparing,
+            Failure::Preparing { wait: None },
             Failure::EngineUnavailable,
             Failure::Transient,
         ] {
