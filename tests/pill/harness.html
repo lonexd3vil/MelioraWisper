@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- Drives the real ui/pill.js with a stubbed Tauri bridge, one pill state per
+     query string, so each state can be photographed without the app. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../ui/base.css" />
+    <link rel="stylesheet" href="../../ui/pill.css" />
+    <style>html,body{background:#2b2d36;margin:0}.pill-body{padding:16px}</style>
+  </head>
+  <body class="pill-body">
+    <script>
+      const handlers = {};
+      window.__TAURI__ = {
+        core: { invoke: () => Promise.resolve({}) },
+        event: { listen: (name, fn) => { handlers[name] = fn; return Promise.resolve(() => {}); } },
+      };
+      const send = (payload) => handlers["wisper://event"]({ payload });
+      window.__send = send;
+    </script>
+    <div id="mount"></div>
+    <script>
+      // The page markup is index.html's body, so the card is the real one.
+      fetch("../../ui/index.html").then((r) => r.text()).then((html) => {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        document.getElementById("mount").innerHTML = doc.getElementById("stage").outerHTML;
+        const script = document.createElement("script");
+        script.src = "../../ui/pill.js";
+        script.onload = () => setTimeout(run, 120);
+        document.body.appendChild(script);
+      });
+      function run() {
+        const state = new URLSearchParams(location.search).get("state");
+        const d = (event, extra = {}) => window.__send({ kind: "dictation", event, ...extra });
+        window.__send({ kind: "session", state: "ready", capabilities: [] });
+        if (state === "rest") return;
+        d("listening");
+        window.__send({ kind: "levels", rms: 0.2, bands: [0.2, 0.3, 0.2, 0.1, 0.1], isSpeaking: true });
+        d("microphone", { name: "MacBook Pro Microphone" });
+        if (state === "listening") return;
+        if (state === "processing") { d("finishing"); return; }
+        if (state === "preparing") { d("finishing"); d("status", { state: "preparing", pending: 1, seconds: 0 }); return; }
+        if (state === "waiting") { d("finishing"); d("status", { state: "waiting", pending: 2, seconds: 8 }); return; }
+        if (state === "error") {
+          d("failed", { message: "Meliora Desktop is signed out. Sign in there, then dictate again." });
+        }
+      }
+    </script>
+  </body>
+</html>
