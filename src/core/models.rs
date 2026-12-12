@@ -25,6 +25,11 @@ pub struct SttModel {
     pub progress: f64,
     /// The engine's own sentence for what it is doing or why it failed.
     pub detail: String,
+    /// Whether the engine decodes while the person speaks, as the desktop's
+    /// catalog says; `None` from a desktop that does not publish it.
+    pub streaming: Option<bool>,
+    /// The engine the desktop itself would use: what an empty choice means.
+    pub selected: bool,
 }
 
 impl SttModel {
