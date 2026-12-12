@@ -175,7 +175,13 @@ mod tests {
             EngineProfile::for_engine("apple-stt", None).class,
             EngineClass::Streaming
         );
-        for chunked in ["whisper-cpp-small", "phonon-2", "parakeet-ultra", "cloud-whisper", ""] {
+        for chunked in [
+            "whisper-cpp-small",
+            "phonon-2",
+            "parakeet-ultra",
+            "cloud-whisper",
+            "",
+        ] {
             assert_eq!(
                 EngineProfile::for_engine(chunked, None).class,
                 EngineClass::Chunked,
@@ -198,7 +204,12 @@ mod tests {
 
     #[test]
     fn chunked_windows_stay_between_five_and_twenty_seconds() {
-        for id in ["whisper-cpp-large", "phonon-2", "parakeet-redux", "cloud-whisper-groq"] {
+        for id in [
+            "whisper-cpp-large",
+            "phonon-2",
+            "parakeet-redux",
+            "cloud-whisper-groq",
+        ] {
             let profile = EngineProfile::for_engine(id, None);
             assert!(profile.max_segment >= Duration::from_secs(5), "{id}");
             assert!(profile.max_segment <= Duration::from_secs(20), "{id}");
@@ -214,8 +225,8 @@ mod tests {
         let large = EngineProfile::for_engine("whisper-cpp-large", None).segment_wait(audio);
         assert!(large > tiny);
         // A short segment still gets the floor, which covers a cold load.
-        let short = EngineProfile::for_engine("phonon-2", None)
-            .segment_wait(Duration::from_millis(500));
+        let short =
+            EngineProfile::for_engine("phonon-2", None).segment_wait(Duration::from_millis(500));
         assert_eq!(short, Duration::from_secs(12));
     }
 
