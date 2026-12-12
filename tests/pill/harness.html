@@ -44,6 +44,7 @@
         if (state === "listening") return;
         const settle = () => { tick += 3000; };
         if (state === "processing") { d("finishing"); settle(); return; }
+        if (state === "backlog") { d("finishing"); d("status", { state: "working", pending: 3, seconds: 0 }); settle(); return; }
         if (state === "preparing") { d("finishing"); d("status", { state: "preparing", pending: 1, seconds: 0 }); settle(); return; }
         if (state === "waiting") { d("finishing"); d("status", { state: "waiting", pending: 2, seconds: 8 }); settle(); return; }
         if (state === "error") {
