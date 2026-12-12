@@ -94,6 +94,9 @@ pub enum BridgeError {
         status: u16,
         code: String,
         message: String,
+        /// Seconds the desktop asked to wait (`Retry-After`, or the body's
+        /// `retry_after`), when it said.
+        retry_after: Option<u64>,
     },
     Malformed(String),
 }
@@ -112,6 +115,17 @@ impl BridgeError {
         match self {
             Self::Http { status, .. } => *status == 429 || *status >= 500,
             _ => false,
+        }
+    }
+
+    /// The wait the desktop asked for, if it named one.
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::Http {
+                retry_after: Some(seconds),
+                ..
+            } => Some(std::time::Duration::from_secs(*seconds)),
+            _ => None,
         }
     }
 
@@ -602,6 +616,11 @@ impl Bridge {
         })?;
 
         let status = response.status();
+        let header_retry = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
         let text = response.text().map_err(|error| {
             eprintln!("meliora-wisper: could not read an answer: {error}");
             BridgeError::Malformed("Wisper could not read Meliora Desktop's answer.".into())
@@ -645,10 +664,17 @@ impl Bridge {
                 message = "Meliora Desktop no longer recognises Wisper. Reopen Meliora Desktop so the two can reconnect."
                     .to_string();
             }
+            let retry_after = header_retry.or_else(|| {
+                value
+                    .pointer("/error/retry_after")
+                    .or_else(|| value.get("retry_after"))
+                    .and_then(Value::as_u64)
+            });
             return Err(BridgeError::Http {
                 status: status.as_u16(),
                 code,
                 message,
+                retry_after,
             });
         }
         Ok(value)
@@ -881,6 +907,11 @@ impl Bridge {
                     state,
                     progress,
                     detail,
+                    streaming: row.get("streaming").and_then(Value::as_bool),
+                    selected: row
+                        .get("selected")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 })
             })
             .collect())
@@ -1085,13 +1116,17 @@ mod tests {
             status: 429,
             code: "x".into(),
             message: "x".into(),
+            retry_after: Some(7),
         };
         let no_retry = BridgeError::Http {
             status: 402,
             code: "entitlement_required".into(),
             message: "x".into(),
+            retry_after: None,
         };
         assert!(retry.retryable());
         assert!(!no_retry.retryable());
+        assert_eq!(retry.retry_after(), Some(Duration::from_secs(7)));
+        assert_eq!(no_retry.retry_after(), None);
     }
 }
