@@ -58,7 +58,7 @@ impl Failure {
                 (429, _) | (_, "rate_limited") => Self::RateLimited {
                     wait: error.retry_after(),
                 },
-                (401 | 402 | 403, _) => Self::Refused(error.message()),
+                (401..=403, _) => Self::Refused(error.message()),
                 // The transcription route says 400 for an engine it does not
                 // know or cannot run with this build.
                 (400 | 404 | 422, _) => Self::EngineUnavailable,
@@ -103,10 +103,7 @@ impl Backoff {
     pub fn delay(&self, attempt: u32, retry_after: Option<Duration>, unit: f32) -> Duration {
         let unit = unit.clamp(0.0, 1.0);
         let shift = attempt.saturating_sub(1).min(16);
-        let ceiling = self
-            .base
-            .saturating_mul(1u32 << shift)
-            .min(self.cap);
+        let ceiling = self.base.saturating_mul(1u32 << shift).min(self.cap);
         // Full jitter keeps the lower half too, but never below a tenth of
         // the step, so a retry is never an immediate hammer.
         let jittered = ceiling.mul_f32(0.1 + 0.9 * unit);
@@ -223,7 +220,10 @@ mod tests {
                 wait: Some(Duration::from_secs(9))
             }
         );
-        assert_eq!(Failure::of(&http(503, "model_preparing", None)), Failure::Preparing);
+        assert_eq!(
+            Failure::of(&http(503, "model_preparing", None)),
+            Failure::Preparing
+        );
         assert_eq!(
             Failure::of(&http(502, "model_failed", None)),
             Failure::EngineUnavailable
