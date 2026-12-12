@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod clipboard;
 pub mod dictation;
 pub mod dictionary;
+pub mod engines;
 pub mod extconfig;
 pub mod context_backfill;
 pub mod history;
@@ -18,8 +19,10 @@ pub mod inserter;
 pub mod models;
 pub mod polish;
 pub mod recorder;
+pub mod retry;
 pub mod session;
 pub mod snippets;
+pub mod vad;
 pub mod stats;
 
 use std::path::PathBuf;
