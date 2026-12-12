@@ -55,6 +55,7 @@ const state = {
   chunked: false,
   warming: false, // the card is up but the microphone is not delivering yet
   finishing: false, // the person stopped; the words are being worked out
+  status: "", // background transcription: "" | preparing | waiting
   hoverBlocked: false, // a dismissed card: stay collapsed until the pointer moves
 };
 
@@ -427,9 +428,13 @@ function render() {
         : "live";
   hint.textContent = state.warming
     ? "Starting microphone…"
-    : card.dataset.stage === "working"
-      ? "Processing…"
-      : "Listening…";
+    : state.status === "preparing"
+      ? "Getting the speech model ready…"
+      : state.status === "waiting"
+        ? "Busy for a moment — still working…"
+        : card.dataset.stage === "working"
+          ? "Processing…"
+          : "Listening…";
   card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
 
   if (shape === "live") ensureAnimation();
@@ -600,6 +605,7 @@ function onDictation(event) {
       state.finishing = false;
       state.fallback = false;
       state.chunked = false;
+      state.status = "";
       resetTape();
       setWords("");
       hideNotice();
@@ -611,6 +617,14 @@ function onDictation(event) {
       state.finishing = true;
       tape.finishAt = performance.now();
       tape.target = 0;
+      render();
+      return;
+    }
+    case "status": {
+      // Segments are worked out in the background while the mic keeps
+      // listening: only the two states a person has to wait through show.
+      state.status =
+        event.state === "preparing" || event.state === "waiting" ? event.state : "";
       render();
       return;
     }
@@ -684,6 +698,7 @@ function onDictation(event) {
 function endTurn() {
   state.warming = false;
   state.finishing = false;
+  state.status = "";
 }
 
 /// The microphone is delivering: the loader gives way to the waveform.
