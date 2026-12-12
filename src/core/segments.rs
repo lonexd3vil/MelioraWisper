@@ -548,10 +548,7 @@ mod tests {
         }
         let drained = rig.queue.drain();
         assert!(drained.complete());
-        assert_eq!(
-            drained.texts,
-            vec!["segment 1", "segment 2", "segment 3"]
-        );
+        assert_eq!(drained.texts, vec!["segment 1", "segment 2", "segment 3"]);
     }
 
     #[test]
@@ -572,10 +569,7 @@ mod tests {
     fn a_rate_limit_is_waited_out_not_hammered() {
         let script = Script::new().say(
             1,
-            vec![
-                Err(http(429, "rate_limited", Some(3))),
-                Ok("hello".into()),
-            ],
+            vec![Err(http(429, "rate_limited", Some(3))), Ok("hello".into())],
         );
         let (rig, script) = rig(script, None);
         rig.queue.push(vec![1], 2.0);
