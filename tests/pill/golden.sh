@@ -18,6 +18,7 @@ expect() {
     listening) echo "Listening…" ;;
     processing) echo "Processing…" ;;
     preparing) echo "Getting the speech model ready…" ;;
+    backlog) echo "Finishing up — 3 parts left" ;;
     waiting) echo "Busy for a moment — still working…" ;;
     error) echo "Meliora Desktop is signed out. Sign in there, then dictate again." ;;
   esac
@@ -28,7 +29,7 @@ shoot() {
     --window-size=460,150 --virtual-time-budget=5000 --allow-file-access-from-files \
     --screenshot="$tmp" "file://$PWD/harness.html?state=$1" >/dev/null 2>&1
 }
-for state in listening processing preparing waiting error; do
+for state in listening processing backlog preparing waiting error; do
   out="goldens/pill-$state.png"
   dom="$("$CHROME" --headless=new --disable-gpu --virtual-time-budget=5000 --allow-file-access-from-files \
     --dump-dom "file://$PWD/harness.html?state=$state" 2>/dev/null)"
