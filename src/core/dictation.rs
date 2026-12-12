@@ -7,7 +7,7 @@
 //! paste — the same discipline as the desktop's voice turn loop.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,11 +36,15 @@ pub const UNDO_KEEP_MS: u64 = 6_000;
 /// forever. After this long the turn gives up and says so.
 pub const FINAL_TIMEOUT_MS: u64 = 20_000;
 
-use crate::core::bridge::{Bridge, BridgeError};
+use crate::core::bridge::Bridge;
 use crate::core::dictionary::Dictionary;
 use crate::core::inserter::{plan_insert, refusal_message, InsertPlan};
 use crate::core::polish::{apply_dictionary, apply_vocabulary, dictionary_hint, polish_system};
-use crate::core::recorder::LocalRecorder;
+use crate::core::engines::EngineProfile;
+use crate::core::recorder::{wav_16k_mono, LocalRecorder};
+use crate::core::retry::Backoff;
+use crate::core::segments::{QueueConfig, SegmentQueue, Status, Transcriber};
+use crate::core::vad::Segmenter;
 use crate::core::snippets::Snippets;
 use crate::core::{DictationEvent, EventSink, UiEvent};
 
@@ -74,25 +78,20 @@ pub struct DictationManager {
     /// is transcribed, and only the end of the turn waits out the double-press
     /// window. A press in that window continues the turn instead of ending it.
     release_pending: Mutex<bool>,
-    /// A transcript taken while a release was deciding, keyed by the epoch it
-    /// belongs to. A turn that continued spends a new epoch, so an early
-    /// transcript can never be used for words it did not hear.
-    early: Mutex<Option<(u64, Result<String, BridgeError>)>>,
     /// The app that was focused when the turn started. Looking it up at
     /// paste time would name Wisper itself after a click on the pill.
     target: Mutex<String>,
     recorder: LocalRecorder,
-    /// Realtime: the transcripts of the phrases this turn has finished, in
-    /// capture order. Each phrase is cut at a pause and answered while the
-    /// speaker is still talking, so a release only has the last open phrase
-    /// left to transcribe, and the pill shows the whole take as it grows.
-    chunks: Mutex<Vec<String>>,
-    /// Phrase transcriptions still in flight. A release waits for them, since
-    /// their audio is already behind the boundary the tail starts at.
-    chunks_in_flight: AtomicUsize,
-    /// A phrase whose transcription failed. The phrase log then has a hole,
-    /// so the finished take is transcribed whole instead.
-    chunk_failed: AtomicBool,
+    /// The ordered queue of voice segments being transcribed in the
+    /// background while the microphone keeps listening.
+    queue: Mutex<Option<Arc<SegmentQueue>>>,
+    /// Cuts the open microphone into segments at pauses.
+    segmenter: Mutex<Option<Segmenter>>,
+    /// How this turn's engine is cut and waited for.
+    profile: Mutex<EngineProfile>,
+    /// Done was pressed and the queue is being waited for: the turn is
+    /// working, not stuck, however long the engine takes.
+    draining: AtomicBool,
     /// When the key went down on the turn that is live.
     press_started: Mutex<Option<Instant>>,
     /// The press that ended a hands-free turn has a release of its own, which
@@ -125,12 +124,12 @@ impl DictationManager {
             stop_epoch: Mutex::new(0),
             stop_requested_at: Mutex::new(None),
             release_pending: Mutex::new(false),
-            early: Mutex::new(None),
             target: Mutex::new(String::new()),
             recorder: LocalRecorder::new(),
-            chunks: Mutex::new(Vec::new()),
-            chunks_in_flight: AtomicUsize::new(0),
-            chunk_failed: AtomicBool::new(false),
+            queue: Mutex::new(None),
+            segmenter: Mutex::new(None),
+            profile: Mutex::new(EngineProfile::for_engine("", None)),
+            draining: AtomicBool::new(false),
             press_started: Mutex::new(None),
             ignore_release: AtomicBool::new(false),
             was_hands_free: AtomicBool::new(false),
@@ -159,12 +158,7 @@ impl DictationManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         self.set_release_pending(false);
-        *self.early.lock().unwrap_or_else(|error| error.into_inner()) = None;
-        *self
-            .chunks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Vec::new();
-        self.chunk_failed.store(false, Ordering::SeqCst);
+        self.end_queue();
         self.was_hands_free.store(false, Ordering::SeqCst);
         *self.stash.lock().unwrap_or_else(|e| e.into_inner()) = None;
         (self.sink)(UiEvent::Dictation(DictationEvent::Listening));
@@ -180,8 +174,9 @@ impl DictationManager {
                 (this.sink)(UiEvent::Dictation(DictationEvent::Microphone {
                     name: crate::core::recorder::input_device_name(),
                 }));
+                this.begin_queue();
                 this.spawn_partials(generation);
-                this.spawn_chunks(generation);
+                this.spawn_segments(generation);
                 this.spawn_levels(generation);
             }
             if let Err(error) = result {
@@ -199,79 +194,116 @@ impl DictationManager {
         });
     }
 
-    /// Realtime transcription while the mic is open.
-    ///
-    /// The recorder cuts a phrase at each pause (or at the ceiling for a speaker
-    /// who never pauses), and each phrase is transcribed once, as it closes. The
-    /// phrases are kept in order: the pill shows them as one running
-    /// transcript, and a release only has the open tail left to transcribe.
-    fn spawn_chunks(self: &Arc<Self>, generation: u64) {
+    /// Build this turn's queue and read the engine's class from the desktop.
+    fn begin_queue(self: &Arc<Self>) {
+        let selected = crate::core::models::read_stt_model(&self.store);
+        let models = Bridge::connect(&self.data_root)
+            .and_then(|bridge| bridge.stt_models())
+            .unwrap_or_default();
+        let profile = EngineProfile::for_selection(&selected, &models);
+        *self.profile.lock().unwrap_or_else(|e| e.into_inner()) = profile;
+        *self.segmenter.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.draining.store(false, Ordering::SeqCst);
+        let queue = self.make_queue(profile, &selected);
+        *self.queue.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(queue));
+    }
+
+    fn make_queue(&self, profile: EngineProfile, selected: &str) -> SegmentQueue {
+        let sink = self.sink.clone();
+        SegmentQueue::start(
+            QueueConfig {
+                profile,
+                model: (!selected.trim().is_empty()).then(|| selected.trim().to_string()),
+                backoff: Backoff::default(),
+                sleep: Arc::new(std::thread::sleep),
+                on_status: Arc::new(move |status| {
+                    sink(UiEvent::Dictation(status_event(&status)));
+                }),
+                on_text: Arc::new(|_| {}),
+            },
+            Arc::new(BridgeTranscriber {
+                data_root: self.data_root.clone(),
+            }),
+        )
+    }
+
+    fn end_queue(&self) {
+        self.draining.store(false, Ordering::SeqCst);
+        if let Some(queue) = self
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            queue.cancel();
+        }
+        *self.segmenter.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Voice-activity segmentation while the mic is open: a pause of about two
+    /// seconds closes a segment, which goes into the queue to be transcribed in
+    /// the background while the mic keeps listening.
+    fn spawn_segments(self: &Arc<Self>, generation: u64) {
         let this = Arc::clone(self);
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(150));
             if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
                 return;
             }
-            let Some(wav) = this.recorder.take_phrase() else {
-                continue;
-            };
-            this.chunks_in_flight.fetch_add(1, Ordering::SeqCst);
-            let answer = this.transcribe(&wav);
-            match answer {
-                Ok(text) => {
-                    let trimmed = text.trim().to_string();
-                    if !trimmed.is_empty() && this.is_current(generation) {
-                        let running = {
-                            let mut chunks = this
-                                .chunks
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            chunks.push(trimmed);
-                            crate::core::inserter::combine_chunks(&chunks)
-                        };
-                        (this.sink)(UiEvent::Interim { text: running });
-                    }
-                }
-                Err(error) => {
-                    eprintln!("meliora-wisper: a realtime phrase failed: {error}");
-                    this.chunk_failed.store(true, Ordering::SeqCst);
-                }
-            }
-            this.chunks_in_flight.fetch_sub(1, Ordering::SeqCst);
+            this.cut_segments(false);
         });
     }
 
-    /// The finished phrases plus [tail], or `None` when the phrase log cannot
-    /// stand for the whole take: nothing was committed, or a phrase failed.
-    fn realtime_text(&self, tail: Option<&str>) -> Option<String> {
-        if self.chunk_failed.load(Ordering::SeqCst) {
-            return None;
+    /// Cut whatever the microphone has closed (everything, when [finish]) and
+    /// queue it in spoken order.
+    fn cut_segments(&self, finish: bool) {
+        let Some(queue) = self.queue.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return;
+        };
+        let profile = *self.profile.lock().unwrap_or_else(|e| e.into_inner());
+        let mut segmenter = self.segmenter.lock().unwrap_or_else(|e| e.into_inner());
+        let closed = self.recorder.with_take(|samples, channels, rate| {
+            let segmenter = segmenter.get_or_insert_with(|| Segmenter::new(&profile, channels, rate));
+            let found = if finish {
+                segmenter.finish(samples).into_iter().collect()
+            } else {
+                segmenter.push(samples)
+            };
+            let per_second = (rate as usize * channels) as f32;
+            found
+                .into_iter()
+                .map(|segment| {
+                    let seconds = segment.range.len() as f32 / per_second;
+                    let wav = wav_16k_mono(&samples[segment.range], channels, rate);
+                    (segment.voiced, wav, seconds)
+                })
+                .collect::<Vec<_>>()
+        });
+        drop(segmenter);
+        for (voiced, wav, seconds) in closed.unwrap_or_default() {
+            // A stretch of room with nobody talking is not worth a request.
+            if voiced {
+                queue.push(wav, seconds);
+            }
         }
-        let mut chunks = self
-            .chunks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        if chunks.is_empty() {
-            return None;
-        }
-        if let Some(tail) = tail {
-            chunks.push(tail.to_string());
-        }
-        Some(crate::core::inserter::combine_chunks(&chunks))
     }
 
-    /// Wait (bounded) for phrases still being transcribed. False when one is
-    /// still out after the wait, which leaves the phrase log incomplete.
-    fn settle_chunks(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while self.chunks_in_flight.load(Ordering::SeqCst) > 0 {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(40));
+    /// Transcribe one finished clip through the whole error layer: backoff,
+    /// Retry-After, model-ready waiting and engine fallback.
+    fn transcribe_whole(&self, wav: Vec<u8>, seconds: f32) -> Result<String, String> {
+        let profile = *self.profile.lock().unwrap_or_else(|e| e.into_inner());
+        let selected = crate::core::models::read_stt_model(&self.store);
+        let queue = self.make_queue(profile, &selected);
+        queue.push(wav, seconds);
+        let drained = queue.drain();
+        if drained.complete() {
+            Ok(crate::core::inserter::combine_chunks(&drained.texts))
+        } else {
+            Err(drained.message.unwrap_or_else(|| {
+                "Meliora Desktop did not return the words in time. Your recording is kept — try again."
+                    .to_string()
+            }))
         }
-        true
     }
 
     /// A committed line from the socket (already announced as `Polishing` by
@@ -300,161 +332,116 @@ impl DictationManager {
 
     /// The release, as the state machine sees it now.
     ///
-    /// The microphone goes back at once — nothing is held open through the
-    /// double-press window — and the take is transcribed while that window runs
-    /// down. Only the *end of the turn* waits: if a second press arrives, it
-    /// resumes capture onto the same take and spends a new epoch, which makes
-    /// the waiting transcript useless by construction. So the common single
-    /// release pays the window once, after everything that could be started has
-    /// started, instead of paying it in front of the microphone being freed and
-    /// the transcription being asked for.
+    /// The microphone goes back at once and the last open segment is queued
+    /// for transcription while the double-press window runs down. Only the end
+    /// of the turn waits: a second press resumes capture onto the same take
+    /// (the segments already queued stay valid and the next one starts where
+    /// this one ended), so the single release pays the window once, after
+    /// everything that could be started has started.
     fn settle_release(self: &Arc<Self>, epoch: u64) {
         let pausing = Instant::now();
         self.recorder.pause();
-        let microphone = pausing.elapsed();
-        let transcribing = Instant::now();
-        let early = self.transcribe_paused();
-        if early.is_some() {
-            // The same two stages a stop would log, measured from the pause that
-            // really happens at the release.
-            eprintln!(
-                "meliora-wisper: turn timings: microphone {microphone:?}, transcribe {:?}",
-                transcribing.elapsed()
-            );
-        }
-        *self.early.lock().unwrap_or_else(|error| error.into_inner()) =
-            early.map(|result| (epoch, result));
+        eprintln!(
+            "meliora-wisper: turn timings: microphone {:?}",
+            pausing.elapsed()
+        );
+        self.cut_segments(true);
 
         std::thread::sleep(Duration::from_millis(DOUBLE_PRESS_MS));
         if self.epoch() != epoch {
-            // A second press continued the turn. This transcript is the first
-            // half of a sentence that is still being spoken.
+            // A second press continued the turn.
             return;
         }
         self.set_release_pending(false);
         self.finish_turn(epoch);
     }
 
-    /// Transcribe the paused take, if there is one. Used by the release, which
-    /// wants the words in flight before it knows whether it needs them.
-    fn transcribe_paused(&self) -> Option<Result<String, BridgeError>> {
-        // Realtime: the phrases already hold every word up to the boundary, so
-        // only the open tail is left to transcribe. Any gap in the phrase log
-        // falls back to the whole take below.
-        if self.settle_chunks() && self.realtime_text(None).is_some() {
-            let tail = match self.recorder.tail_wav() {
-                Some(wav) => self.transcribe(&wav).ok(),
-                None => Some(String::new()),
-            };
-            if let Some(text) = tail.and_then(|tail| self.realtime_text(Some(tail.trim()))) {
-                return Some(Ok(text));
-            }
-        }
-        let wav = self.recorder.paused_wav()?;
-        Some(self.transcribe(&wav))
-    }
-
-    /// The words of a finished clip, from Meliora Desktop.
-    fn transcribe(&self, wav: &[u8]) -> Result<String, BridgeError> {
-        let selected = crate::core::models::read_stt_model(&self.store);
-        Bridge::connect(&self.data_root).and_then(|bridge| {
-            bridge.transcribe(wav, (!selected.is_empty()).then_some(selected.as_str()))
-        })
-    }
-
-    /// Finish the turn [epoch] started: the words, then `on_final`.
+    /// Finish the turn [epoch] started: queue the last segment, wait for every
+    /// segment to be answered, then `on_final`.
     ///
-    /// The early transcript is used only when it was taken under this same
-    /// epoch, which is exactly when the take has not changed since: a resumed
-    /// turn spends a new epoch, so its first half can never be mistaken for its
-    /// whole. Every exit re-checks the epoch, because a press can continue the
-    /// turn while a transcription is in flight.
+    /// Done never races the queue. The processing state stays up for as long
+    /// as any segment is queued or in flight, and the transcript is the
+    /// segments' text in spoken order. Whatever fails keeps its audio.
     fn finish_turn(self: &Arc<Self>, epoch: u64) {
         let this = Arc::clone(self);
+        // Set before the thread starts so the give-up timer never fires on a
+        // turn that is merely waiting for its engine.
+        this.draining.store(true, Ordering::SeqCst);
         std::thread::spawn(move || {
             if this.epoch() != epoch {
+                this.draining.store(false, Ordering::SeqCst);
                 return;
             }
-            let early = {
-                let mut slot = this.early.lock().unwrap_or_else(|error| error.into_inner());
-                match slot.as_ref() {
-                    Some((at, _)) if *at == epoch => slot.take().map(|(_, result)| result),
-                    _ => None,
-                }
-            };
-            // The paused take is not needed again once its transcript is in
-            // hand; keeping it would hold a minute of someone's speech in memory
-            // until the next turn started.
-            let used_early = early.is_some();
-            let result = match early {
-                Some(result) => result,
-                None => {
-                    let stopping = Instant::now();
-                    let wav = match this.recorder.stop() {
-                        Ok(wav) => wav,
-                        Err(error) => {
-                            *this.phase.lock().unwrap() = TurnPhase::Idle;
-                            (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                                message: error,
-                            }));
-                            return;
-                        }
-                    };
-                    let microphone = stopping.elapsed();
-                    let transcribing = Instant::now();
-                    let result = this.transcribe(&wav);
-                    // One line per turn: the microphone hand-back and the
-                    // desktop's transcription, which are the two stages that
-                    // never involve the pill. Polish logs its own, and the paste
-                    // logs the rest, so a slow turn can be read stage by stage.
-                    eprintln!(
-                        "meliora-wisper: turn timings: microphone {microphone:?}, transcribe {:?}",
-                        transcribing.elapsed()
-                    );
-                    result
-                }
-            };
-            if this.epoch() != epoch {
-                // A press continued the turn while the words were in flight; the
-                // capture holds every word of it, and the next stop finishes it.
+            this.cut_segments(true);
+            let stopping = Instant::now();
+            let whole = this.recorder.stop();
+            let microphone = stopping.elapsed();
+            let seconds = this.take_seconds();
+            let Some(queue) = this.queue.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+                this.fail_turn("Nothing was recorded — try again.".to_string());
                 return;
-            }
-            if used_early {
-                this.recorder.discard();
-            }
-            match result {
-                Ok(text) => this.on_final(text, this.target(), false),
-                Err(error) => {
-                    // The finished-file answer is the fast path; a long take is
-                    // the case that outlives it, and the chunks captured while
-                    // the mic was open are the answer that was always there.
-                    let chunks = this
-                        .chunks
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if chunks.is_empty() {
-                        *this.phase.lock().unwrap() = TurnPhase::Idle;
-                        (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                            message: error.message(),
-                        }));
+            };
+            if queue.len() == 0 {
+                // The VAD heard no voice. A take that is not clearly empty
+                // still goes to the engine whole, so a quiet speaker's words
+                // are never discarded by a threshold.
+                match &whole {
+                    Ok(wav) if seconds >= 0.5 => {
+                        queue.push(wav.clone(), seconds);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        this.fail_turn(error.clone());
                         return;
                     }
-                    let mut parts = chunks.clone();
-                    drop(chunks);
-                    // The words after the last phrase boundary were never in a
-                    // phrase; without them a long take lost its last sentence.
-                    if let Some(tail) = this
-                        .recorder
-                        .tail_wav()
-                        .and_then(|wav| this.transcribe(&wav).ok())
-                    {
-                        parts.push(tail);
-                    }
-                    let text = crate::core::inserter::combine_chunks(&parts);
-                    this.on_final(text, this.target(), true);
                 }
             }
+            let transcribing = Instant::now();
+            let drained = queue.drain();
+            eprintln!(
+                "meliora-wisper: turn timings: microphone {microphone:?}, queue drained {:?}",
+                transcribing.elapsed()
+            );
+            if this.epoch() != epoch {
+                this.draining.store(false, Ordering::SeqCst);
+                return;
+            }
+            let text = if drained.complete() {
+                crate::core::inserter::combine_chunks(&drained.texts)
+            } else if drained.refused {
+                this.fail_turn(drained.message.unwrap_or_default());
+                return;
+            } else {
+                // Some segment could not be answered. Its audio is still
+                // held, and the whole take is the one thing that always
+                // stands for every word: ask for it through the same layer.
+                let Ok(wav) = whole else {
+                    this.fail_turn(drained.message.unwrap_or_default());
+                    return;
+                };
+                match this.transcribe_whole(wav.clone(), seconds) {
+                    Ok(text) => text,
+                    Err(message) => {
+                        // Keep the recording where Undo can bring it back.
+                        let generation = *this.generation.lock().unwrap();
+                        *this.stash.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((generation, wav));
+                        this.fail_turn(message);
+                        return;
+                    }
+                }
+            };
+            this.draining.store(false, Ordering::SeqCst);
+            this.on_final(text, this.target(), false);
         });
+    }
+
+    /// End the turn with one plain sentence.
+    fn fail_turn(&self, message: String) {
+        self.draining.store(false, Ordering::SeqCst);
+        *self.phase.lock().unwrap() = TurnPhase::Idle;
+        self.set_hands_free(false);
+        (self.sink)(UiEvent::Dictation(DictationEvent::Failed { message }));
     }
 
     /// The pill's meter while the turn is live, from the samples this recorder
@@ -481,17 +468,18 @@ impl DictationManager {
         });
     }
 
-    /// Live partials while the key is still held.
-    ///
-    /// A turn's text is only ever taken from the finished clip: this loop asks
-    /// the desktop to re-decode the last twelve seconds and shows the answer on
-    /// the pill, so a person sees words arrive instead of a silent meter. It is
-    /// gated on the model list — an engine that is not available would answer
-    /// with an error every second, and a missing row means the desktop cannot
-    /// run that selection at all.
+    /// Live words while the key is held, for engines that decode as audio
+    /// arrives. A chunked engine shows nothing until the turn is done: its
+    /// segments are worked out in the background, and asking it to re-decode
+    /// the open phrase every second is what used to exhaust the desktop's
+    /// request budget.
     fn spawn_partials(self: &Arc<Self>, generation: u64) {
         let this = Arc::clone(self);
         std::thread::spawn(move || {
+            let profile = *this.profile.lock().unwrap_or_else(|e| e.into_inner());
+            if !profile.streams() {
+                return;
+            }
             let selected = crate::core::models::read_stt_model(&this.store);
             let supported = Bridge::connect(&this.data_root)
                 .and_then(|bridge| bridge.stt_models())
@@ -500,81 +488,10 @@ impl DictationManager {
             if !supported {
                 return;
             }
-            // The desktop's own sliding window, when it has one: audio goes up
-            // once, only what is new, and partial and final lines come back.
-            // An older desktop answers 404/501 and the polling loop below runs.
             let selected_model = (!selected.trim().is_empty()).then(|| selected.clone());
-            if this.stream_partials(generation, selected_model.as_deref()) {
-                return;
-            }
-            let mut last_frames = 0usize;
-            // The pace follows the engine: a transcriber that answers in a
-            // tenth of a second is asked every 700 ms and the words stream in
-            // as they are spoken; a slow one is asked every two decode times,
-            // so passes never queue up behind each other.
-            let mut interval = PARTIAL_INTERVAL_MIN;
-            let mut recent: std::collections::VecDeque<Instant> = Default::default();
-            loop {
-                std::thread::sleep(interval);
-                if !this.is_current(generation) || this.phase() != TurnPhase::Listening {
-                    return;
-                }
-                // Stay well inside the desktop's minute, which the phrases and
-                // the final transcription share.
-                let now = Instant::now();
-                while recent
-                    .front()
-                    .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
-                {
-                    recent.pop_front();
-                }
-                if recent.len() >= PARTIALS_PER_MINUTE {
-                    continue;
-                }
-                let frames = this.recorder.frames();
-                // Less than a fifth of a second of new audio would re-decode
-                // the same words: wait for the speaker to say something.
-                if frames <= last_frames + 3_200 {
-                    continue;
-                }
-                last_frames = frames;
-                recent.push_back(Instant::now());
-                // Only the open phrase: what is before the boundary is already
-                // committed text, and decoding it again would spend the
-                // desktop's minute on words the pill already shows.
-                let Some(wav) = this.recorder.tail_wav() else {
-                    continue;
-                };
-                let Ok(bridge) = Bridge::connect(&this.data_root) else {
-                    return;
-                };
-                let model = (!selected.trim().is_empty()).then_some(selected.as_str());
-                let asked = Instant::now();
-                let answer = bridge.live_transcribe(&wav, model);
-                interval = (asked.elapsed() * 2).clamp(PARTIAL_INTERVAL_MIN, PARTIAL_INTERVAL);
-                match answer {
-                    Ok(text) if !text.trim().is_empty() => {
-                        if this.is_current(generation) {
-                            let running = this
-                                .realtime_text(Some(text.trim()))
-                                .unwrap_or_else(|| text.trim().to_string());
-                            (this.sink)(UiEvent::Interim { text: running });
-                        }
-                    }
-                    Ok(_) => {}
-                    // Partials are best-effort: the batch pass still runs on
-                    // release and reports its own failure if there is one.
-                    Err(error) => {
-                        // A full minute is a pause, not the end of the preview.
-                        if error.retryable() {
-                            interval = Duration::from_secs(5);
-                            continue;
-                        }
-                        eprintln!("meliora-wisper: live partial stopped: {error}");
-                        return;
-                    }
-                }
-            }
+            // No streaming route means no preview; the queue still produces
+            // the transcript.
+            this.stream_partials(generation, selected_model.as_deref());
         });
     }
 
@@ -620,6 +537,15 @@ impl DictationManager {
                         eprintln!("meliora-wisper: live stream stopped: {error}");
                         break;
                     }
+                    // A rate limit is waited out, not asked about again at
+                    // the next tick: the preview is the first thing to give
+                    // way to the transcript's own requests.
+                    std::thread::sleep(
+                        error
+                            .retry_after()
+                            .unwrap_or(Duration::from_secs(5))
+                            .min(Duration::from_secs(30)),
+                    );
                 }
             }
         }
@@ -647,6 +573,7 @@ impl DictationManager {
         };
         let generation = self.next_generation();
         self.bump_epoch();
+        self.end_queue();
         self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
         self.set_release_pending(false);
@@ -677,15 +604,13 @@ impl DictationManager {
         (self.sink)(UiEvent::Dictation(DictationEvent::Restored));
         let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let result = this.transcribe(&wav);
+            this.draining.store(true, Ordering::SeqCst);
+            let seconds = this.take_seconds();
+            let result = this.transcribe_whole(wav, seconds);
+            this.draining.store(false, Ordering::SeqCst);
             match result {
                 Ok(text) => this.on_final(text, this.target(), false),
-                Err(error) => {
-                    *this.phase.lock().unwrap() = TurnPhase::Idle;
-                    (this.sink)(UiEvent::Dictation(DictationEvent::Failed {
-                        message: error.message(),
-                    }));
-                }
+                Err(message) => this.fail_turn(message),
             }
         });
         true
@@ -956,6 +881,12 @@ impl DictationManager {
         if self.epoch() != epoch || self.phase() != TurnPhase::Listening {
             return;
         }
+        // Segments are still being transcribed: the turn is working, and the
+        // queue gives up on its own when nothing moves for as long as this
+        // engine could need.
+        if self.draining.load(Ordering::SeqCst) {
+            return;
+        }
         // The turn gave up, so the capture has to go with it. Leaving the
         // stream open would leave the recorder busy with a turn nobody is
         // listening to, and the next start would meet "a recording is already
@@ -965,7 +896,7 @@ impl DictationManager {
         self.set_hands_free(false);
         *self.phase.lock().unwrap() = TurnPhase::Idle;
         (self.sink)(UiEvent::Dictation(DictationEvent::Failed {
-            message: "The desktop never sent a transcript — try again.".to_string(),
+            message: "Meliora Desktop did not return the words in time. Try again.".to_string(),
         }));
     }
 
@@ -1065,8 +996,17 @@ impl Worker {
                             return;
                         }
                         // Polish is best-effort: the deterministic text still inserts.
-                        eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
-                        (deterministic.clone(), true)
+                        // A desktop whose on-device privacy checker is not
+                        // running cannot send text to the Brain at all; that is
+                        // a setting, not a fault, so it passes without a
+                        // warning and without telling the person the Brain
+                        // was unreachable.
+                        if is_checker_down(&error) {
+                            (deterministic.clone(), false)
+                        } else {
+                            eprintln!("meliora-wisper: polish fell back to deterministic: {error}");
+                            (deterministic.clone(), true)
+                        }
                     }
                 },
                 Err(error) => {
@@ -1138,25 +1078,49 @@ impl Worker {
     }
 }
 
-/// How often a live pass runs. The transcription module allows thirty
-/// requests a minute, shared with the realtime phrases (one every three to
-/// eight seconds) and the release's tail: three seconds keeps the preview
-/// moving without starving the calls that produce the transcript.
-const PARTIAL_INTERVAL: Duration = Duration::from_millis(3_000);
-
 /// How often new audio is sent to the streaming route. The desktop decodes a
 /// sliding window every 500 ms; sending a little faster keeps it fed.
 const STREAM_INTERVAL: Duration = Duration::from_millis(400);
 
-/// The quickest a live pass is repeated, for an engine that answers at once.
-const PARTIAL_INTERVAL_MIN: Duration = Duration::from_millis(700);
-
-/// Live passes allowed in any minute, leaving room for the phrases and the
-/// final transcription inside the desktop's budget.
-const PARTIALS_PER_MINUTE: usize = 60;
-
 /// How often the pill's own meter frame is emitted while a turn is live.
 const LEVELS_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Whether a polish refusal is the desktop's on-device sensitive-data checker
+/// not running.
+fn is_checker_down(error: &crate::core::bridge::BridgeError) -> bool {
+    error.message().contains("sensitive-data checker")
+}
+
+/// The desktop, as the queue's transcriber. A fresh connection per request:
+/// the discovery file is the truth about which desktop is running.
+struct BridgeTranscriber {
+    data_root: PathBuf,
+}
+
+impl Transcriber for BridgeTranscriber {
+    fn transcribe(
+        &self,
+        wav: &[u8],
+        model: Option<&str>,
+    ) -> Result<String, crate::core::bridge::BridgeError> {
+        Bridge::connect(&self.data_root).and_then(|bridge| bridge.transcribe(wav, model))
+    }
+}
+
+/// What the queue's status means to the pill.
+fn status_event(status: &Status) -> DictationEvent {
+    let (state, pending, seconds) = match status {
+        Status::Working { pending } => ("working", *pending, 0),
+        Status::Preparing => ("preparing", 0, 0),
+        Status::Waiting { seconds } => ("waiting", 0, *seconds),
+        Status::FellBack => ("fellBack", 0, 0),
+    };
+    DictationEvent::Status {
+        state: state.to_string(),
+        pending,
+        seconds,
+    }
+}
 
 /// Whether [selected] can answer a live pass right now.
 ///
@@ -1283,6 +1247,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stopped_privacy_checker_is_a_quiet_fallback() {
+        let down = crate::core::bridge::BridgeError::Http {
+            status: 503,
+            code: String::new(),
+            message: "The on-device sensitive-data checker is not running. Start it.".into(),
+            retry_after: None,
+        };
+        assert!(is_checker_down(&down));
+        let other = crate::core::bridge::BridgeError::NotRunning("closed".into());
+        assert!(!is_checker_down(&other));
+    }
+
+    #[test]
+    fn a_turn_waiting_on_its_queue_never_times_out() {
+        let events: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&events);
+        let dir = std::env::temp_dir().join("meliora-wisper-test");
+        let manager = DictationManager::new(
+            dir.clone(),
+            dir,
+            Arc::new(move |event| seen.lock().unwrap().push(format!("{event:?}"))),
+        );
+        *manager.phase.lock().unwrap() = TurnPhase::Listening;
+        manager.draining.store(true, Ordering::SeqCst);
+        let epoch = manager.epoch();
+        manager.time_out(epoch);
+        assert!(events.lock().unwrap().is_empty(), "no failure while queued");
+        assert_eq!(manager.phase(), TurnPhase::Listening);
+        // A stop that never reached the queue still gives up, in plain words.
+        manager.draining.store(false, Ordering::SeqCst);
+        manager.time_out(epoch);
+        let log = events.lock().unwrap().join(" ");
+        assert!(log.contains("did not return the words in time"));
+        assert!(!log.contains("never sent"));
+        assert_eq!(manager.phase(), TurnPhase::Idle);
+    }
+
+    #[test]
+    fn a_status_becomes_a_pill_event() {
+        match status_event(&Status::Waiting { seconds: 9 }) {
+            DictationEvent::Status { state, seconds, .. } => {
+                assert_eq!(state, "waiting");
+                assert_eq!(seconds, 9);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn history_prefers_the_polished_text() {
         assert_eq!(
             history_text("hello um world", "Hello, world."),
@@ -1382,6 +1395,8 @@ mod tests {
             state: "ready".into(),
             progress: 1.0,
             detail: String::new(),
+            streaming: None,
+            selected: false,
         }];
         assert!(partials_supported(&models, "whisper-cpp-small"));
         assert!(!partials_supported(&models, "parakeet-ultra"));
@@ -1397,6 +1412,8 @@ mod tests {
                 state: "ready".into(),
                 progress: 1.0,
                 detail: String::new(),
+                streaming: None,
+                selected: false,
             },
             crate::core::models::SttModel {
                 id: "still-downloading".into(),
@@ -1405,6 +1422,8 @@ mod tests {
                 state: "preparing".into(),
                 progress: 0.4,
                 detail: "downloading the weights".into(),
+                streaming: None,
+                selected: false,
             },
         ];
         // No stored choice: the desktop's own engine answers, and the list
