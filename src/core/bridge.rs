@@ -89,6 +89,10 @@ impl std::fmt::Debug for Discovery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeError {
     NotRunning(String),
+    /// The desktop was reached but did not answer inside the time this request
+    /// was given. A slow machine is not a closed desktop: the caller gives the
+    /// next try longer instead of treating it as gone.
+    TimedOut(String),
     Protocol(String),
     Http {
         status: u16,
@@ -131,9 +135,10 @@ impl BridgeError {
 
     pub fn message(&self) -> String {
         match self {
-            Self::NotRunning(reason) | Self::Protocol(reason) | Self::Malformed(reason) => {
-                reason.clone()
-            }
+            Self::NotRunning(reason)
+            | Self::TimedOut(reason)
+            | Self::Protocol(reason)
+            | Self::Malformed(reason) => reason.clone(),
             Self::Http {
                 status, message, ..
             } => {
@@ -605,7 +610,7 @@ impl Bridge {
                 // download outlasts any request timeout. Saying so is the only
                 // sentence the person can act on.
                 eprintln!("meliora-wisper: request timed out: {error}");
-                BridgeError::NotRunning(
+                BridgeError::TimedOut(
                     "Meliora Desktop did not answer in time. A speech model may still be downloading in Meliora → Models — wait for it to finish, then try again."
                         .into(),
                 )
@@ -719,6 +724,17 @@ impl Bridge {
 
     /// `POST /v1/extensions/transcribe` with a finished 16 kHz mono WAV.
     pub fn transcribe(&self, wav: &[u8], model: Option<&str>) -> Result<String, BridgeError> {
+        self.transcribe_within(wav, model, CHAT_TIMEOUT)
+    }
+
+    /// The same, allowed [timeout] to answer: a slow Mac decoding a long
+    /// segment needs longer than a fast one, and the caller knows how long.
+    pub fn transcribe_within(
+        &self,
+        wav: &[u8],
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, BridgeError> {
         let mut body = json!({ "audio_base64": STANDARD.encode(wav) });
         if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
             body["model"] = Value::String(model.to_string());
@@ -727,7 +743,7 @@ impl Bridge {
             reqwest::Method::POST,
             "/v1/extensions/transcribe",
             Some(&body),
-            CHAT_TIMEOUT,
+            timeout,
         )?;
         value
             .get("text")
