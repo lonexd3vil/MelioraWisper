@@ -43,7 +43,7 @@ use crate::core::polish::{apply_dictionary, apply_vocabulary, dictionary_hint, p
 use crate::core::engines::EngineProfile;
 use crate::core::recorder::{wav_16k_mono, LocalRecorder};
 use crate::core::retry::Backoff;
-use crate::core::segments::{QueueConfig, SegmentQueue, Status, Transcriber};
+use crate::core::segments::{QueueConfig, SegmentQueue, Speed, Status, Transcriber};
 use crate::core::vad::Segmenter;
 use crate::core::snippets::Snippets;
 use crate::core::{DictationEvent, EventSink, UiEvent};
@@ -89,6 +89,9 @@ pub struct DictationManager {
     segmenter: Mutex<Option<Segmenter>>,
     /// How this turn's engine is cut and waited for.
     profile: Mutex<EngineProfile>,
+    /// How fast this Mac has transcribed, carried from queue to queue so the
+    /// whole-take fallback is not sized as if nothing were known.
+    speed: Speed,
     /// Done was pressed and the queue is being waited for: the turn is
     /// working, not stuck, however long the engine takes.
     draining: AtomicBool,
@@ -129,6 +132,7 @@ impl DictationManager {
             queue: Mutex::new(None),
             segmenter: Mutex::new(None),
             profile: Mutex::new(EngineProfile::for_engine("", None)),
+            speed: Speed::default(),
             draining: AtomicBool::new(false),
             press_started: Mutex::new(None),
             ignore_release: AtomicBool::new(false),
@@ -215,6 +219,7 @@ impl DictationManager {
                 profile,
                 model: (!selected.trim().is_empty()).then(|| selected.trim().to_string()),
                 backoff: Backoff::default(),
+                speed: Arc::clone(&self.speed),
                 sleep: Arc::new(std::thread::sleep),
                 on_status: Arc::new(move |status| {
                     sink(UiEvent::Dictation(status_event(&status)));
