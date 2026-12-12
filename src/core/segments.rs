@@ -50,6 +50,11 @@ pub const REQUEST_CEILING: Duration = Duration::from_secs(10 * 60);
 /// The least, which also covers loading a cold model.
 pub const REQUEST_FLOOR: Duration = Duration::from_secs(30);
 
+/// Seconds of work per second of audio, as this Mac has really done it: a
+/// smoothed average of finished segments, `None` until one finishes. Shared, so
+/// a second queue for the same turn starts from what the first one learned.
+pub type Speed = Arc<Mutex<Option<f32>>>;
+
 /// What the pill should say about the queue right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -116,6 +121,8 @@ pub struct QueueConfig {
     /// The engine asked for; `None` is the desktop's own choice.
     pub model: Option<String>,
     pub backoff: Backoff,
+    /// What is known about how fast this Mac transcribes.
+    pub speed: Speed,
     /// Sleeps; replaced by a recorder in tests.
     pub sleep: Arc<dyn Fn(Duration) + Send + Sync>,
     pub on_status: Arc<dyn Fn(Status) + Send + Sync>,
@@ -126,9 +133,7 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     gate: RateGate,
-    /// Seconds of work per second of audio, as this Mac has really done it:
-    /// a smoothed average of finished segments. `None` until one finishes.
-    observed: Mutex<Option<f32>>,
+    observed: Speed,
 }
 
 pub struct SegmentQueue {
@@ -142,7 +147,7 @@ impl SegmentQueue {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             gate: RateGate::new(),
-            observed: Mutex::new(None),
+            observed: Arc::clone(&config.speed),
         });
         let profile = config.profile;
         let worker = Arc::clone(&shared);
@@ -590,6 +595,10 @@ mod tests {
     }
 
     fn rig(script: Script, model: Option<&str>) -> (Rig, Arc<Script>) {
+        rig_at(script, model, Speed::default())
+    }
+
+    fn rig_at(script: Script, model: Option<&str>, speed: Speed) -> (Rig, Arc<Script>) {
         let script = Arc::new(script);
         let sleeps: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let statuses: Arc<Mutex<Vec<Status>>> = Arc::default();
@@ -602,6 +611,7 @@ mod tests {
                     base: Duration::from_millis(1),
                     cap: Duration::from_millis(4),
                 },
+                speed,
                 // A recorded sleep that really yields a moment, so the gate's
                 // instants pass without the test waiting seconds.
                 sleep: Arc::new(move |d| {
@@ -784,7 +794,7 @@ mod tests {
             state: Mutex::default(),
             changed: Condvar::new(),
             gate: RateGate::new(),
-            observed: Mutex::new(None),
+            observed: Speed::default(),
         };
         let profile = EngineProfile::for_engine("whisper-cpp-large", Some(false));
         let audio = Duration::from_secs(10);
@@ -834,5 +844,27 @@ mod tests {
         let sleeps = rig.sleeps.lock().unwrap().clone();
         assert!(sleeps.contains(&Duration::from_secs(1)));
         assert!(sleeps.contains(&Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_second_queue_starts_from_the_speed_the_first_one_measured() {
+        let speed = Speed::default();
+        let slow = Script::new().slow(1, Duration::from_millis(120));
+        let (first, _) = rig_at(slow, None, Arc::clone(&speed));
+        // Half a second of audio that took a while: this Mac is now known.
+        first.queue.push(vec![1], 0.5);
+        assert!(first.queue.drain().complete());
+        let measured = speed.lock().unwrap().expect("a speed was measured");
+        assert!(measured > 0.2);
+
+        // A whole-take queue given the same gauge allows for it: ten minutes of
+        // speech on this Mac gets far longer than the engine estimate.
+        let (second, script) = rig_at(Script::new(), None, speed);
+        second.queue.push(vec![2], 600.0);
+        assert!(second.queue.drain().complete());
+        let (fresh, unknown) = rig(Script::new(), None);
+        fresh.queue.push(vec![2], 600.0);
+        assert!(fresh.queue.drain().complete());
+        assert!(script.timeouts.lock().unwrap()[0] > unknown.timeouts.lock().unwrap()[0]);
     }
 }
