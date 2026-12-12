@@ -33,6 +33,21 @@ pub enum Failure {
 impl Failure {
     pub fn of(error: &BridgeError) -> Self {
         let code = error.code();
+        // The pill has room for about three short lines, so the account
+        // states get the short form of the shared sentence.
+        match code.trim() {
+            "sign_in_required" => {
+                return Self::Refused(
+                    "Meliora Desktop is signed out. Sign in there, then dictate again.".into(),
+                )
+            }
+            "entitlement_required" => {
+                return Self::Refused(
+                    "Your plan does not include extensions. Upgrade in Meliora Desktop.".into(),
+                )
+            }
+            _ => {}
+        }
         if let Some(sentence) = gate_refusal(code) {
             return Self::Refused(sentence.to_string());
         }
