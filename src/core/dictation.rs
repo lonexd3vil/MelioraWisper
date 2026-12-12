@@ -1102,8 +1102,10 @@ impl Transcriber for BridgeTranscriber {
         &self,
         wav: &[u8],
         model: Option<&str>,
+        timeout: Duration,
     ) -> Result<String, crate::core::bridge::BridgeError> {
-        Bridge::connect(&self.data_root).and_then(|bridge| bridge.transcribe(wav, model))
+        Bridge::connect(&self.data_root)
+            .and_then(|bridge| bridge.transcribe_within(wav, model, timeout))
     }
 }
 
