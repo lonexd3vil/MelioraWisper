@@ -56,6 +56,7 @@ const state = {
   warming: false, // the card is up but the microphone is not delivering yet
   finishing: false, // the person stopped; the words are being worked out
   status: "", // background transcription: "" | preparing | waiting
+  pending: 0, // segments still being written out, while the pill is working
   hoverBlocked: false, // a dismissed card: stay collapsed until the pointer moves
 };
 
@@ -433,7 +434,9 @@ function render() {
       : state.status === "waiting"
         ? "Busy for a moment — still working…"
         : card.dataset.stage === "working"
-          ? "Processing…"
+          ? state.pending > 1
+            ? `Finishing up — ${state.pending} parts left`
+            : "Processing…"
           : "Listening…";
   card.dataset.bad = state.notice && state.notice.bad ? "on" : "off";
 
@@ -606,6 +609,7 @@ function onDictation(event) {
       state.fallback = false;
       state.chunked = false;
       state.status = "";
+      state.pending = 0;
       resetTape();
       setWords("");
       hideNotice();
@@ -625,6 +629,7 @@ function onDictation(event) {
       // listening: only the two states a person has to wait through show.
       state.status =
         event.state === "preparing" || event.state === "waiting" ? event.state : "";
+      if (event.state === "working") state.pending = event.pending || 0;
       render();
       return;
     }
@@ -699,6 +704,7 @@ function endTurn() {
   state.warming = false;
   state.finishing = false;
   state.status = "";
+  state.pending = 0;
 }
 
 /// The microphone is delivering: the loader gives way to the waveform.
