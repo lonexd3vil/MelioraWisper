@@ -25,6 +25,8 @@ use crate::core::retry::{plain_message, Backoff, Failure, Jitter, RateGate};
 
 /// Tries a segment gets for transient failures before it is parked.
 pub const MAX_TRIES: u32 = 4;
+/// Timeouts a segment gets, each with twice the time of the last.
+pub const MAX_TIMEOUTS: u32 = 3;
 /// How long a preparing model is waited for in all, per segment.
 pub const PREPARE_BUDGET: Duration = Duration::from_secs(15 * 60);
 /// How often a preparing model is asked again.
@@ -33,8 +35,20 @@ pub const PREPARE_POLL: Duration = Duration::from_millis(1_500);
 /// What the queue asks of the desktop. A trait so the ordering, backoff and
 /// drain rules are tested without a socket.
 pub trait Transcriber: Send + Sync {
-    fn transcribe(&self, wav: &[u8], model: Option<&str>) -> Result<String, BridgeError>;
+    /// [timeout] is how long this one request may take: the queue sizes it from
+    /// the audio, the engine, and how fast this Mac has actually been.
+    fn transcribe(
+        &self,
+        wav: &[u8],
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, BridgeError>;
 }
+
+/// The longest any single request is given, however slow the machine.
+pub const REQUEST_CEILING: Duration = Duration::from_secs(10 * 60);
+/// The least, which also covers loading a cold model.
+pub const REQUEST_FLOOR: Duration = Duration::from_secs(30);
 
 /// What the pill should say about the queue right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +126,9 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     gate: RateGate,
+    /// Seconds of work per second of audio, as this Mac has really done it:
+    /// a smoothed average of finished segments. `None` until one finishes.
+    observed: Mutex<Option<f32>>,
 }
 
 pub struct SegmentQueue {
@@ -125,6 +142,7 @@ impl SegmentQueue {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             gate: RateGate::new(),
+            observed: Mutex::new(None),
         });
         let profile = config.profile;
         let worker = Arc::clone(&shared);
@@ -214,8 +232,8 @@ impl SegmentQueue {
                 .map(|e| e.seconds)
                 .sum::<f32>();
             let allowed = self
-                .profile
-                .segment_wait(Duration::from_secs_f32(outstanding.max(0.0)));
+                .shared
+                .allowance(&self.profile, Duration::from_secs_f32(outstanding.max(0.0)));
             let waited = last_move.elapsed();
             if waited >= allowed {
                 return summarize(&state, true);
@@ -252,6 +270,36 @@ impl Drop for SegmentQueue {
         // The worker lives for the queue's lifetime so a parked segment can
         // be tried again after Done; dropping the queue ends it.
         self.cancel();
+    }
+}
+
+impl Shared {
+    /// How long [audio] may take: the profile's estimate, or three times what
+    /// this Mac has measured for itself, whichever is longer. A slow machine
+    /// is waited for in proportion; a fast one keeps the short wait.
+    fn allowance(&self, profile: &EngineProfile, audio: Duration) -> Duration {
+        let estimate = profile.segment_wait(audio);
+        match *lock(&self.observed) {
+            Some(ratio) => estimate.max(Duration::from_secs_f32(
+                (audio.as_secs_f32() * ratio * 3.0).min(REQUEST_CEILING.as_secs_f32()),
+            )),
+            None => estimate,
+        }
+    }
+
+    /// Fold one finished segment into the measured speed.
+    fn observe(&self, audio_seconds: f32, took: Duration) {
+        if audio_seconds < 0.5 {
+            return;
+        }
+        let ratio = took.as_secs_f32() / audio_seconds;
+        let mut observed = lock(&self.observed);
+        *observed = Some(match *observed {
+            // Slower sticks: a Mac that just got slow is believed at once,
+            // one that got fast is believed gradually.
+            Some(old) if ratio < old => old * 0.7 + ratio * 0.3,
+            _ => ratio,
+        });
     }
 }
 
@@ -303,7 +351,7 @@ fn run(shared: Arc<Shared>, config: QueueConfig, transcriber: Arc<dyn Transcribe
     let mut model = config.model.clone();
     loop {
         // Take the next queued segment in order.
-        let (index, wav) = {
+        let (index, wav, seconds) = {
             let mut state = lock(&shared.state);
             loop {
                 if state.cancelled {
@@ -321,9 +369,10 @@ fn run(shared: Arc<Shared>, config: QueueConfig, transcriber: Arc<dyn Transcribe
                         .filter(|e| matches!(e.slot, Slot::Queued | Slot::InFlight))
                         .count();
                     let wav = state.entries[index].wav.clone();
+                    let seconds = state.entries[index].seconds;
                     drop(state);
                     (config.on_status)(Status::Working { pending });
-                    break (index, wav);
+                    break (index, wav, seconds);
                 }
                 state = shared
                     .changed
@@ -337,6 +386,7 @@ fn run(shared: Arc<Shared>, config: QueueConfig, transcriber: Arc<dyn Transcribe
             &config,
             transcriber.as_ref(),
             &wav,
+            seconds,
             &mut model,
             &mut jitter,
         );
@@ -372,10 +422,13 @@ fn attempt(
     config: &QueueConfig,
     transcriber: &dyn Transcriber,
     wav: &[u8],
+    seconds: f32,
     model: &mut Option<String>,
     jitter: &mut Jitter,
 ) -> Result<String, String> {
     let mut tries = 0u32;
+    // Each timeout doubles the time the next try is given.
+    let mut growth = 1u32;
     let mut preparing_since: Option<Instant> = None;
     let mut fell_back = false;
     loop {
@@ -390,19 +443,45 @@ fn attempt(
             (config.sleep)(wait);
             continue;
         }
-        match transcriber.transcribe(wav, model.as_deref()) {
-            Ok(text) => return Ok(text.trim().to_string()),
+        let timeout = shared
+            .allowance(&config.profile, Duration::from_secs_f32(seconds.max(0.0)))
+            .clamp(REQUEST_FLOOR, REQUEST_CEILING)
+            .saturating_mul(growth)
+            .min(REQUEST_CEILING);
+        let asked = Instant::now();
+        match transcriber.transcribe(wav, model.as_deref(), timeout) {
+            Ok(text) => {
+                shared.observe(seconds, asked.elapsed());
+                return Ok(text.trim().to_string());
+            }
             Err(error) => {
                 let failure = Failure::of(&error);
                 match &failure {
                     Failure::Refused(sentence) => return Err(sentence.clone()),
-                    Failure::Preparing => {
+                    Failure::Preparing { wait } => {
                         (config.on_status)(Status::Preparing);
                         let since = *preparing_since.get_or_insert_with(Instant::now);
                         if since.elapsed() > PREPARE_BUDGET {
                             return Err(plain_message(&failure));
                         }
-                        (config.sleep)(PREPARE_POLL);
+                        // The desktop says when to look again; between one
+                        // and ten seconds, so a silly number cannot stall
+                        // the queue or hammer the desktop.
+                        let poll = wait
+                            .map(|asked| {
+                                asked.clamp(Duration::from_secs(1), Duration::from_secs(10))
+                            })
+                            .unwrap_or(PREPARE_POLL);
+                        (config.sleep)(poll);
+                    }
+                    Failure::TimedOut => {
+                        // It answered nothing in the time given: it may still
+                        // be working. Give the next try twice as long.
+                        tries += 1;
+                        if tries >= MAX_TIMEOUTS {
+                            return Err(plain_message(&failure));
+                        }
+                        growth = growth.saturating_mul(2);
                     }
                     Failure::EngineUnavailable => {
                         if model.is_some() && !fell_back {
@@ -448,6 +527,7 @@ mod tests {
         answers: Mutex<std::collections::HashMap<u8, VecDeque<Result<String, BridgeError>>>>,
         delays: std::collections::HashMap<u8, Duration>,
         calls: Mutex<Vec<(u8, Option<String>)>>,
+        timeouts: Mutex<Vec<Duration>>,
     }
 
     impl Script {
@@ -456,6 +536,7 @@ mod tests {
                 answers: Mutex::default(),
                 delays: Default::default(),
                 calls: Mutex::default(),
+                timeouts: Mutex::default(),
             }
         }
         fn say(self, id: u8, answers: Vec<Result<String, BridgeError>>) -> Self {
@@ -469,8 +550,14 @@ mod tests {
     }
 
     impl Transcriber for Script {
-        fn transcribe(&self, wav: &[u8], model: Option<&str>) -> Result<String, BridgeError> {
+        fn transcribe(
+            &self,
+            wav: &[u8],
+            model: Option<&str>,
+            timeout: Duration,
+        ) -> Result<String, BridgeError> {
             let id = wav[0];
+            self.timeouts.lock().unwrap().push(timeout);
             self.calls
                 .lock()
                 .unwrap()
@@ -661,5 +748,91 @@ mod tests {
         }
         let drained = rig.queue.drain();
         assert_eq!(drained.texts, vec!["segment 1", "segment 3"]);
+    }
+
+    #[test]
+    fn a_slow_answer_is_given_twice_as_long_the_next_time() {
+        let timed_out = || BridgeError::TimedOut("slow".into());
+        let script = Script::new().say(
+            1,
+            vec![Err(timed_out()), Err(timed_out()), Ok("late".into())],
+        );
+        let (rig, script) = rig(script, None);
+        rig.queue.push(vec![1], 4.0);
+        let drained = rig.queue.drain();
+        assert_eq!(drained.texts, vec!["late"]);
+        let given = script.timeouts.lock().unwrap().clone();
+        assert_eq!(given.len(), 3);
+        assert_eq!(given[1], given[0] * 2);
+        assert_eq!(given[2], given[0] * 4);
+    }
+
+    #[test]
+    fn a_machine_that_never_answers_in_time_is_told_so_plainly() {
+        let answers = vec![Err(BridgeError::TimedOut("slow".into())); 6];
+        let (rig, _) = rig(Script::new().say(1, answers), None);
+        rig.queue.push(vec![1], 4.0);
+        let drained = rig.queue.drain();
+        assert_eq!(drained.failed, vec![0]);
+        assert!(drained.message.unwrap().contains("taking a long time"));
+        assert_eq!(rig.queue.parked_audio().len(), 1, "the audio is kept");
+    }
+
+    #[test]
+    fn a_slow_mac_is_waited_for_in_proportion_to_how_slow_it_is() {
+        let shared = Shared {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            gate: RateGate::new(),
+            observed: Mutex::new(None),
+        };
+        let profile = EngineProfile::for_engine("whisper-cpp-large", Some(false));
+        let audio = Duration::from_secs(10);
+        let before = shared.allowance(&profile, audio);
+        // Ten seconds of speech took forty seconds to decode.
+        shared.observe(10.0, Duration::from_secs(40));
+        let slow = shared.allowance(&profile, audio);
+        assert!(slow > before);
+        assert!(slow >= Duration::from_secs(120));
+        // A later fast answer eases the estimate, but not all at once.
+        shared.observe(10.0, Duration::from_secs(5));
+        let eased = shared.allowance(&profile, audio);
+        assert!(eased < slow);
+        assert!(eased > before);
+        // Nothing is ever allowed past the ceiling.
+        shared.observe(10.0, Duration::from_secs(100_000));
+        assert!(shared.allowance(&profile, audio) <= REQUEST_CEILING);
+    }
+
+    #[test]
+    fn the_desktops_preparing_hint_sets_the_poll() {
+        let mut answers = vec![Err(http(503, "model_preparing", Some(2))); 2];
+        answers.push(Ok("ready".into()));
+        let (rig, _) = rig(Script::new().say(1, answers), Some("phonon-2"));
+        rig.queue.push(vec![1], 2.0);
+        assert!(rig.queue.drain().complete());
+        let sleeps = rig.sleeps.lock().unwrap().clone();
+        assert_eq!(
+            sleeps
+                .iter()
+                .filter(|d| **d == Duration::from_secs(2))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_silly_hint_cannot_stall_or_hammer_the_queue() {
+        let mut answers = vec![
+            Err(http(503, "model_preparing", Some(0))),
+            Err(http(503, "model_preparing", Some(3_600))),
+        ];
+        answers.push(Ok("ready".into()));
+        let (rig, _) = rig(Script::new().say(1, answers), Some("phonon-2"));
+        rig.queue.push(vec![1], 2.0);
+        assert!(rig.queue.drain().complete());
+        let sleeps = rig.sleeps.lock().unwrap().clone();
+        assert!(sleeps.contains(&Duration::from_secs(1)));
+        assert!(sleeps.contains(&Duration::from_secs(10)));
     }
 }
