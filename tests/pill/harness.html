@@ -6,10 +6,14 @@
     <meta charset="utf-8" />
     <link rel="stylesheet" href="../../ui/base.css" />
     <link rel="stylesheet" href="../../ui/pill.css" />
-    <style>html,body{background:#2b2d36;margin:0}.pill-body{padding:16px}</style>
+    <style>*{animation:none !important;transition:none !important}html,body{background:#2b2d36;margin:0}.pill-body{padding:16px}</style>
   </head>
   <body class="pill-body">
     <script>
+      // A frozen clock, so the animated tape draws the same picture every run.
+      let tick = 5000;
+      performance.now = () => tick;
+      window.requestAnimationFrame = (fn) => setTimeout(() => fn(tick), 16);
       const handlers = {};
       window.__TAURI__ = {
         core: { invoke: () => Promise.resolve({}) },
@@ -38,9 +42,10 @@
         window.__send({ kind: "levels", rms: 0.2, bands: [0.2, 0.3, 0.2, 0.1, 0.1], isSpeaking: true });
         d("microphone", { name: "MacBook Pro Microphone" });
         if (state === "listening") return;
-        if (state === "processing") { d("finishing"); return; }
-        if (state === "preparing") { d("finishing"); d("status", { state: "preparing", pending: 1, seconds: 0 }); return; }
-        if (state === "waiting") { d("finishing"); d("status", { state: "waiting", pending: 2, seconds: 8 }); return; }
+        const settle = () => { tick += 3000; };
+        if (state === "processing") { d("finishing"); settle(); return; }
+        if (state === "preparing") { d("finishing"); d("status", { state: "preparing", pending: 1, seconds: 0 }); settle(); return; }
+        if (state === "waiting") { d("finishing"); d("status", { state: "waiting", pending: 2, seconds: 8 }); settle(); return; }
         if (state === "error") {
           d("failed", { message: "Meliora Desktop is signed out. Sign in there, then dictate again." });
         }
