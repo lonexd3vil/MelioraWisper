@@ -141,7 +141,9 @@ impl Segmenter {
         // The ceiling: cut at the quietest frame of the last second.
         if length >= self.max_segment {
             let lookback = (CUT_LOOKBACK_SECONDS * self.rate as f32) as usize * self.channels;
-            let earliest = end.saturating_sub(lookback).max(self.start + self.min_segment);
+            let earliest = end
+                .saturating_sub(lookback)
+                .max(self.start + self.min_segment);
             let cut = self
                 .levels
                 .iter()
@@ -186,7 +188,7 @@ impl Segmenter {
         let mut closed = self.push(samples);
         debug_assert!(closed.len() <= 2);
         let end = samples.len() - samples.len() % self.channels;
-        let tail = (end > self.start).then(|| Segment {
+        let tail = (end > self.start).then_some(Segment {
             range: self.start..end,
             voiced: self.voiced_frames >= MIN_VOICED_FRAMES,
         });
@@ -199,7 +201,10 @@ impl Segmenter {
         // the caller gets them merged, which keeps the order trivially.
         match (closed.pop(), tail) {
             (Some(last), Some(tail)) => {
-                let first = closed.first().map(|s| s.range.start).unwrap_or(last.range.start);
+                let first = closed
+                    .first()
+                    .map(|s| s.range.start)
+                    .unwrap_or(last.range.start);
                 Some(Segment {
                     range: first..tail.range.end,
                     voiced: last.voiced || tail.voiced || closed.iter().any(|s| s.voiced),
@@ -297,8 +302,14 @@ mod tests {
         assert!(closed.len() >= 2, "{closed:?}");
         for segment in &closed {
             let length = seconds(segment.range.len());
-            assert!(length <= profile.max_segment.as_secs_f32() + 0.11, "{length}");
-            assert!(length >= profile.max_segment.as_secs_f32() - 1.1, "{length}");
+            assert!(
+                length <= profile.max_segment.as_secs_f32() + 0.11,
+                "{length}"
+            );
+            assert!(
+                length >= profile.max_segment.as_secs_f32() - 1.1,
+                "{length}"
+            );
         }
     }
 
