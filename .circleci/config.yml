@@ -140,7 +140,7 @@ jobs:
             chmod +x create-release.sh
             ./create-release.sh --version "${CIRCLE_TAG#v}" --no-build \
               --asset "macos=dist/MelioraWisper-${CIRCLE_TAG}-macos.zip" \
-              --base-url "$(b="${RELEASES_BASE_URL:-https://assests.meliora.unravler.eu.org}"; case "$b" in *://*) printf %s "$b" ;; *) printf https://%s "$b" ;; esac)"
+              --base-url "$(b="${RELEASES_BASE_URL:-https://assets.meliora-wispr.unravler.eu.org}"; case "$b" in *://*) printf %s "$b" ;; *) printf https://%s "$b" ;; esac)"
             find releases -maxdepth 2 -type f | sort
       - run:
           name: Upload to the releases bucket
