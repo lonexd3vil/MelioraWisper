@@ -202,7 +202,7 @@ for every kind of product is in the Project Meliora superproject's `releasing-pr
    are set (`R2_ACCOUNT_ID`, `R2_ADMIN_TOKEN` and `UPDATES_BUCKET`; the S3 key
    pair is derived from the Cloudflare token) and fails when any is missing.
 2. **Upload** `releases/updates.json` and `releases/v<x.y.z>/` to the product's
-   bucket (public base `https://assests.meliora.unravler.eu.org`). The **Add a product** modal can upload them
+   bucket (public base `https://assets.meliora-wispr.unravler.eu.org`). The **Add a product** modal can upload them
    too: Files & bucket → drop the folder.
 3. **Add a product** (Products → Add a product):
    * Type **Extension**, platforms macOS and Windows, Storage bucket = the bucket from step 2.
