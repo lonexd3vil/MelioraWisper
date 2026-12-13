@@ -34,7 +34,7 @@ APP_NAME="Meliora Whisper"
 VERSION_FILE="Cargo.toml"
 BUILD_CMD="bash build.sh"
 DIST_DIR="dist"
-BASE_URL="${RELEASES_BASE_URL:-https://assests.meliora.unravler.eu.org}"
+BASE_URL="${RELEASES_BASE_URL:-https://assets.meliora-wispr.unravler.eu.org}"
 CHANNEL="${RELEASES_CHANNEL:-stable}"
 
 die() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-1}"; }
