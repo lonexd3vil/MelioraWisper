@@ -29,7 +29,7 @@ Usage
         --asset macos=build/release/melioradesktop-1.0.38-33-macos.zip \
         --asset windows-x64=build/release/melioradesktop-1.0.38-33-windows-x64.zip \
         --notes-file build/release/release-notes-1.0.38-33.md \
-        --base-url https://assests.meliora.unravler.eu.org
+        --base-url https://assets.meliora-wispr.unravler.eu.org
 
     python3 tool/updates_manifest.py --self-test     # no files touched
 
