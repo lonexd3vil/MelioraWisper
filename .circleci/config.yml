@@ -117,6 +117,7 @@ jobs:
   # MELIORA_RELEASE_SIGNING_KEY in the project environment; the public half is
   # what Meliora builds pin.
   signing-key:
+    resource_class: small
     docker:
       - image: cimg/go:1.24
     environment:
@@ -143,6 +144,7 @@ jobs:
             - signer
 
   prepare:
+    resource_class: small
     docker:
       - image: cimg/python:3.12
     steps:
@@ -157,6 +159,11 @@ jobs:
 
   build-macos:
     executor: macos
+    environment:
+      # No link-time optimisation in CI: it serialises the last and longest
+      # part of a Rust build, and every build minute is billed.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - checkout
       - require-tag-version
@@ -177,8 +184,6 @@ jobs:
             ditto -c -k --keepParent "dist/MelioraWisper.app" "$zip"
             rm -rf "dist/MelioraWisper.app"
       - stage-sha
-      - store_artifacts:
-          path: dist
       - persist_to_workspace:
           root: .
           paths:
@@ -187,12 +192,17 @@ jobs:
   # The Windows release, on the same executor and toolchain Meliora Store and
   # Meliora Desktop already ship from. It builds and packages only: the tests
   # run in the macOS job, and have not been run on Windows.
+
   build-windows-x64:
     machine:
       image: windows-server-2022-gui:current
     resource_class: windows.medium
     shell: powershell
     environment:
+      # No link-time optimisation in CI: it serialises the last and longest
+      # part of a Rust build, and every build minute is billed.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
       # The image has no NASM; aws-lc ships prebuilt objects for that case.
       AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -224,14 +234,13 @@ jobs:
             $hash = (Get-FileHash -Path "dist\$name" -Algorithm SHA256).Hash.ToLowerInvariant()
             [IO.File]::WriteAllText("$PWD\dist\$name.sha256", "$hash  $name`n")
             Get-Content "dist\$name.sha256"
-      - store_artifacts:
-          path: dist
       - persist_to_workspace:
           root: .
           paths:
             - dist
 
   publish:
+    resource_class: small
     docker:
       - image: cimg/python:3.12
     steps:
