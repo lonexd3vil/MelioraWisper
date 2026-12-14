@@ -190,6 +190,41 @@ assembly, snippet expansion, history capping, bridge protocol gating and token
 redaction. A human still checks: the pill edge/seam/blur, the microphone prompt, one
 paste into a real third-party app, and the four gate sentences.
 
+## Platforms and releases
+
+```mermaid
+flowchart LR
+    T([Push tag v1.2.3]) --> K{{signing-key}}
+    K --> P[prepare]
+    P --> M[build-macos]
+    P --> W[build-windows-x64]
+    M --> U[publish]
+    W --> U
+    U --> G[(GitHub release)]
+    U --> B[(Signed update list)]
+```
+
+| Platform | What you get |
+|---|---|
+| macOS (Apple silicon) | `.app`, zipped |
+| Windows 10/11 x64 | portable `.exe`, zipped |
+
+**To release**
+
+1. Raise the version in `Cargo.toml` and `tauri.conf.json` and commit it.
+2. Tag that commit `v<version>` and push the tag. Nothing builds without a tag.
+3. CircleCI builds both platforms, signs every file and publishes. If the
+   signing key is missing or wrong, it stops before building.
+
+**Project settings CircleCI needs:** `MELIORA_RELEASE_SIGNING_KEY`, a release
+token (`TOKEN`), `R2_ACCOUNT_ID`, `R2_ADMIN_TOKEN` and `UPDATES_BUCKET`.
+
+The Windows build is new: it compiles in CI but has not yet been walked through
+on a real PC. Tests run on macOS only.
+
+Builds are not notarised by Apple or code-signed for Windows, so the system
+warns on first launch. The update signature is separate and protects updates.
+
 ## Listing in Meliora Store
 
 How Meliora Whisper gets from a build to a Products entry in Global Admin. The full flow
