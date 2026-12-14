@@ -43,7 +43,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -95,8 +97,43 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def file_entry(path: Path, platform: str, base_url: str, version: str) -> dict:
-    return {
+def sign_file(path: Path, app: str, version: str, platform: str, digest: str) -> str:
+    """The publisher's signature over one release file, or "" when unsigned.
+
+    The signature is made by `tool/release-sign` (Go; Python has no Ed25519 in
+    its standard library), whose path is `MELIORA_RELEASE_SIGNER` and whose key
+    is `MELIORA_RELEASE_SIGNING_KEY`. It binds app, version, platform and digest,
+    and is kept beside the file as `<name>.sig` so a later scan of the tree
+    carries it forward instead of dropping it. A release made without a signer is
+    published unsigned and says so: installed apps that require a signature will
+    refuse it.
+    """
+    signer = os.environ.get("MELIORA_RELEASE_SIGNER", "")
+    sig_path = path.with_name(path.name + ".sig")
+    if signer:
+        result = subprocess.run(
+            [signer, "sign", "-app", app, "-version", version, "-platform", platform, "-sha256", digest],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise SystemExit(f"updates_manifest.py: signing {path.name} failed: {result.stderr.strip()}")
+        signature = result.stdout.strip()
+        sig_path.write_text(signature + "\n")
+        return signature
+    if sig_path.is_file():
+        return sig_path.read_text().strip()
+    print(
+        f"updates_manifest.py: WARNING {path.name} is UNSIGNED "
+        "(set MELIORA_RELEASE_SIGNER and MELIORA_RELEASE_SIGNING_KEY); "
+        "apps that require signed updates will refuse it",
+        file=sys.stderr,
+    )
+    return ""
+
+
+def file_entry(path: Path, platform: str, base_url: str, version: str, app: str = "") -> dict:
+    entry = {
         "platform": platform,
         "name": path.name,
         "path": f"{folder_name(version)}/{path.name}",
@@ -104,6 +141,10 @@ def file_entry(path: Path, platform: str, base_url: str, version: str) -> dict:
         "sha256": sha256_of(path),
         "url": f"{base_url.rstrip('/')}/{folder_name(version)}/{path.name}",
     }
+    signature = sign_file(path, app, version, platform, entry["sha256"]) if app else ""
+    if signature:
+        entry["signature"] = signature
+    return entry
 
 
 # --------------------------------------------------------------------------
@@ -121,7 +162,7 @@ def scan_release(folder: Path, base_url: str) -> dict | None:
     assets = sorted(
         path
         for path in folder.iterdir()
-        if path.is_file() and path.suffix not in {".json", ".md", ".sha256"}
+        if path.is_file() and path.suffix not in {".json", ".md", ".sha256", ".sig"}
     )
     if not assets:
         return None
@@ -146,16 +187,18 @@ def scan_release(folder: Path, base_url: str) -> dict | None:
             # fallback only shapes a name; the manifest records the truth.
             stem = asset.name.rsplit(".", 1)[0]
             platform = stem.split("-", 4)[-1] if "-" in stem else "unknown"
-        files.append(
-            {
-                "platform": platform,
-                "name": asset.name,
-                "path": f"{folder.name}/{asset.name}",
-                "size": asset.stat().st_size,
-                "sha256": sha256_of(asset),
-                "url": f"{base_url.rstrip('/')}/{folder.name}/{asset.name}",
-            }
-        )
+        entry_file = {
+            "platform": platform,
+            "name": asset.name,
+            "path": f"{folder.name}/{asset.name}",
+            "size": asset.stat().st_size,
+            "sha256": sha256_of(asset),
+            "url": f"{base_url.rstrip('/')}/{folder.name}/{asset.name}",
+        }
+        sig_file = asset.with_name(asset.name + ".sig")
+        if sig_file.is_file():
+            entry_file["signature"] = sig_file.read_text().strip()
+        files.append(entry_file)
 
     version = recorded.get("version") or folder.name.lstrip("v")
     published = recorded.get("published_at") or datetime.fromtimestamp(
@@ -270,7 +313,7 @@ def main(argv: list[str]) -> int:
         "tag": args.tag or f"v{args.version}",
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "files": [
-            file_entry(target / name, platform, args.base_url, args.version)
+            file_entry(target / name, platform, args.base_url, args.version, args.app)
             for name, platform in platforms.items()
         ],
         "_platforms": platforms,
