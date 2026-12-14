@@ -17,7 +17,15 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use crate::core::hotkey::{self, HotkeyState};
 use crate::core::{EventSink, ShellEvent, UiEvent};
 
-static MANAGER: OnceLock<GlobalHotKeyManager> = OnceLock::new();
+static MANAGER: OnceLock<MainThreadManager> = OnceLock::new();
+
+/// On Windows the manager owns a hidden window, so the type is neither `Send`
+/// nor `Sync`. It is only ever created and used on the main thread.
+struct MainThreadManager(GlobalHotKeyManager);
+// SAFETY: `install_hotkeys` is reached only through `rebind`, whose callers run
+// on the main thread.
+unsafe impl Send for MainThreadManager {}
+unsafe impl Sync for MainThreadManager {}
 static CURRENT: Mutex<Vec<HotKey>> = Mutex::new(Vec::new());
 /// What the last registration actually did, for the pill and for Settings.
 static HOTKEYS: Mutex<Vec<HotkeyState>> = Mutex::new(Vec::new());
@@ -54,7 +62,7 @@ fn receiver(events: EventSink) {
 pub fn install_hotkeys(hotkeys: Vec<HotKey>, events: EventSink) -> Vec<bool> {
     let mut results = vec![false; hotkeys.len()];
     let manager = match MANAGER.get() {
-        Some(manager) => manager,
+        Some(manager) => &manager.0,
         None => {
             let manager = match GlobalHotKeyManager::new() {
                 Ok(manager) => manager,
@@ -63,11 +71,11 @@ pub fn install_hotkeys(hotkeys: Vec<HotKey>, events: EventSink) -> Vec<bool> {
                     return results;
                 }
             };
-            if MANAGER.set(manager).is_err() {
+            if MANAGER.set(MainThreadManager(manager)).is_err() {
                 return results;
             }
             match MANAGER.get() {
-                Some(manager) => manager,
+                Some(manager) => &manager.0,
                 None => return results,
             }
         }
@@ -372,10 +380,12 @@ pub fn resize_above_dock(window: HostWindow, width: f32, height: f32) -> bool {
 #[cfg(target_os = "windows")]
 pub fn resize_above_dock(window: HostWindow, width: f32, height: f32) -> bool {
     use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetMonitorInfoW, MonitorFromPoint, SetWindowPos, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST, SWP_NOACTIVATE, SWP_NOZORDER,
+        GetCursorPos, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
     };
 
     let hwnd = window.hwnd();
@@ -618,9 +628,10 @@ pub fn pointer_inside(window: HostWindow) -> Option<bool> {
 #[cfg(target_os = "windows")]
 pub fn pointer_screen() -> Option<(f64, f64, f64, f64)> {
     use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
     let mut cursor = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut cursor) } == 0 {
@@ -664,10 +675,12 @@ fn responds_to_backing_change(view: *mut objc2::runtime::AnyObject) -> bool {
 #[cfg(target_os = "windows")]
 pub fn place_at_pointer(window: HostWindow, width: f32, height: f32, placement: Placement) -> bool {
     use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetMonitorInfoW, MonitorFromPoint, SetWindowPos, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        GetCursorPos, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
 
     let hwnd = window.hwnd();
