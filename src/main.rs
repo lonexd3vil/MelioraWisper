@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! MelioraWisper, as a Tauri application.
 //!
 //! The window is a notch, not a panel: one transparent borderless frame, sized
