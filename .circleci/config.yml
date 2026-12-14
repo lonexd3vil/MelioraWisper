@@ -84,6 +84,36 @@ commands:
             ls -l dist
 
 jobs:
+  # Builds the signer and proves the key first: a release that cannot be signed
+  # should fail in a minute rather than after the builds. Needs
+  # MELIORA_RELEASE_SIGNING_KEY in the project environment; the public half is
+  # what Meliora builds pin.
+  signing-key:
+    docker:
+      - image: cimg/go:1.24
+    environment:
+      MELIORA_RELEASE_PUBLIC_KEY: "Q1l8gmD9DXYOL2ntG-y8UvhBgCklmtD8o3ZnuD52sOg"
+    steps:
+      - checkout
+      - run:
+          name: Build release-sign and check the key
+          command: |
+            set -euo pipefail
+            mkdir -p signer
+            (cd tool/release-sign && CGO_ENABLED=0 go build -o ../../signer/release-sign .)
+            if ! pub="$(signer/release-sign pub)"; then
+              echo "Set MELIORA_RELEASE_SIGNING_KEY in this project's environment."
+              exit 1
+            fi
+            if [ "$pub" != "${MELIORA_RELEASE_PUBLIC_KEY%=}" ]; then
+              echo "MELIORA_RELEASE_SIGNING_KEY is not the key Meliora builds pin."
+              exit 1
+            fi
+      - persist_to_workspace:
+          root: .
+          paths:
+            - signer
+
   prepare:
     docker:
       - image: cimg/python:3.12
@@ -138,6 +168,9 @@ jobs:
           command: |
             set -euo pipefail
             chmod +x create-release.sh
+            export MELIORA_RELEASE_SIGNER="$PWD/signer/release-sign"
+            export MELIORA_RELEASE_PUBLIC_KEY="Q1l8gmD9DXYOL2ntG-y8UvhBgCklmtD8o3ZnuD52sOg"
+            chmod +x "$MELIORA_RELEASE_SIGNER"
             ./create-release.sh --version "${CIRCLE_TAG#v}" --no-build \
               --asset "macos=dist/MelioraWisper-${CIRCLE_TAG}-macos.zip" \
               --base-url "$(b="${RELEASES_BASE_URL:-https://assets.meliora-wispr.unravler.eu.org}"; case "$b" in *://*) printf %s "$b" ;; *) printf https://%s "$b" ;; esac)"
@@ -229,7 +262,14 @@ jobs:
 workflows:
   release:
     jobs:
+      - signing-key:
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
       - prepare:
+          requires: [signing-key]
           filters:
             tags:
               only: /^v.*/
@@ -243,7 +283,7 @@ workflows:
             branches:
               ignore: /.*/
       - publish:
-          requires: [build-macos]
+          requires: [signing-key, build-macos]
           filters:
             tags:
               only: /^v.*/
