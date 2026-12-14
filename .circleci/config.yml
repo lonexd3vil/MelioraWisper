@@ -83,6 +83,34 @@ commands:
             done
             ls -l dist
 
+  install-rust-windows:
+    steps:
+      - run:
+          name: Install Rust (minimal stable, MSVC) and Node
+          command: |
+            $ErrorActionPreference = 'Stop'
+            # The image ships a standalone GNU Rust, which cannot build this app
+            # (no dlltool.exe) and has no rustup. Install rustup beside it with
+            # the MSVC toolchain; every step puts its folder first on PATH.
+            if (-not (Test-Path "$env:USERPROFILE\.cargo\bin\rustup.exe")) {
+              $env:RUSTUP_INIT_SKIP_PATH_CHECK = 'yes'
+              Invoke-WebRequest -UseBasicParsing -Uri https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+              .\rustup-init.exe -y --profile minimal --default-toolchain stable-x86_64-pc-windows-msvc
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+              choco install nodejs-lts -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            # Later steps are separate shells: persist the PATH through BASH_ENV
+            # is not available, so each Windows step re-adds the tool folders.
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files\nodejs;$env:PATH"
+            rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            rustc --version --verbose
+            cargo --version
+            node --version
+
 jobs:
   # Builds the signer and proves the key first: a release that cannot be signed
   # should fail in a minute rather than after the builds. Needs
@@ -156,6 +184,53 @@ jobs:
           paths:
             - dist
 
+  # The Windows release, on the same executor and toolchain Meliora Store and
+  # Meliora Desktop already ship from. It builds and packages only: the tests
+  # run in the macOS job, and have not been run on Windows.
+  build-windows-x64:
+    machine:
+      image: windows-server-2022-gui:current
+    resource_class: windows.medium
+    shell: powershell
+    environment:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+      # The image has no NASM; aws-lc ships prebuilt objects for that case.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      # Before checkout: a CRLF-mangled source is a compile error nobody can
+      # trace back to git config.
+      - run:
+          name: Check out without rewriting line endings
+          command: git config --global core.autocrlf false
+      - checkout
+      - install-rust-windows
+      - run:
+          name: Build the Windows release
+          no_output_timeout: 40m
+          command: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files\nodejs;$env:PATH"
+            cargo build --release --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run:
+          name: Checksum and stage the Windows build
+          command: |
+            $ErrorActionPreference = 'Stop'
+            New-Item -ItemType Directory -Force -Path dist | Out-Null
+            $name = "MelioraWisper-$($env:CIRCLE_TAG)-windows-x64.zip"
+            New-Item -ItemType Directory -Force -Path stage\MelioraWisper | Out-Null
+            Copy-Item target\release\meliora-wisper.exe stage\MelioraWisper\MelioraWisper.exe
+            Compress-Archive -Path stage\MelioraWisper -DestinationPath "dist\$name" -Force
+            $hash = (Get-FileHash -Path "dist\$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$PWD\dist\$name.sha256", "$hash  $name`n")
+            Get-Content "dist\$name.sha256"
+      - store_artifacts:
+          path: dist
+      - persist_to_workspace:
+          root: .
+          paths:
+            - dist
+
   publish:
     docker:
       - image: cimg/python:3.12
@@ -173,6 +248,7 @@ jobs:
             chmod +x "$MELIORA_RELEASE_SIGNER"
             ./create-release.sh --version "${CIRCLE_TAG#v}" --no-build \
               --asset "macos=dist/MelioraWisper-${CIRCLE_TAG}-macos.zip" \
+              --asset "windows-x64=dist/MelioraWisper-${CIRCLE_TAG}-windows-x64.zip" \
               --base-url "$(b="${RELEASES_BASE_URL:-https://assets.meliora-wispr.unravler.eu.org}"; case "$b" in *://*) printf %s "$b" ;; *) printf https://%s "$b" ;; esac)"
             find releases -maxdepth 2 -type f | sort
       - run:
@@ -282,8 +358,15 @@ workflows:
               only: /^v.*/
             branches:
               ignore: /.*/
+      - build-windows-x64:
+          requires: [prepare]
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
       - publish:
-          requires: [signing-key, build-macos]
+          requires: [signing-key, build-macos, build-windows-x64]
           filters:
             tags:
               only: /^v.*/
